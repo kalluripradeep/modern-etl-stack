@@ -509,8 +509,16 @@ def reseed(n_orders, force=False):
     print(f"  seeded in {time.perf_counter() - t0:.1f}s")
     print("  Now run the pipelines before measuring, or the numbers describe")
     print("  the previous dataset:")
-    print("    airflow dags trigger ingest_source_to_bronze")
-    print("    airflow dags trigger spark_transform_silver")
+    # Named in both forms because this script runs from a laptop, where the
+    # airflow CLI is not on PATH and the bare command is the one that gets
+    # pasted first.
+    if os.environ.get("TARGET", "") == "k8s":
+        kx = "kubectl exec -n etl deploy/airflow-scheduler -- "
+    else:
+        kx = "docker exec airflow-scheduler "
+    print(f"    {kx}airflow dags trigger ingest_source_to_bronze")
+    print(f"    {kx}airflow dags trigger spark_transform_silver")
+    print("  Pipe 3 needs no trigger -- Debezium streams the new rows as they land.")
 
 
 def main():
