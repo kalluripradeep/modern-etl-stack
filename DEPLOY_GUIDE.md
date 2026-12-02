@@ -246,14 +246,61 @@ per pipeline normalised per source row. Percentiles are nearest-rank, so
 every figure is an observation rather than an interpolation. A pipeline that
 is down is reported as failed, never as a zero.
 
-The scale ladder reseeds the source, so point it only at a sandbox:
+#### How many runs, and what p95 means at that count
+
+Seven timed runs per cell by default, after one discarded warmup. Nearest-rank
+on seven samples puts p95 on the seventh value, so the p95 column is **the
+slowest of the seven runs** rather than an estimated tail, and p50 is the
+fourth — a real median. That is enough to see whether a cell is stable: divide
+p95 by p50, and anything under about 1.5 means no throttling or noisy
+neighbour landed mid-measurement.
+
+It is not enough to characterise a tail. For that, raise the count:
 
 ```bash
-python scripts/benchmark.py --scale 1000000
+BENCHMARK_REPEATS=50 bash scripts/with_cluster.sh python3 scripts/benchmark.py
 ```
 
-Then run both DAGs and re-run without `--scale` — the numbers describe
-whatever the pipelines have actually processed, not what was seeded.
+`BENCHMARK_REPEATS` and `BENCHMARK_WARMUP` are environment variables, not
+flags — passing `BENCHMARK_REPEATS=50` after the script name makes argparse
+reject it as an unrecognised argument. The assignment goes before the command,
+where `with_cluster.sh` passes it through to the Python process. Fifty runs of
+fifteen cells takes a while; `--skip-storage` drops B3 if you only want B2.
+
+#### Scaling the source first
+
+`--scale N` reseeds `postgres-source` with **N orders** — not N rows. Each
+order carries its own line items, so the source ends up at several times N,
+and the seeder scales the dimensions with the facts (customers to N/100,
+products to N/1000) so the joins do not degenerate into a handful of groups.
+`--scale 10000000` is ten million orders and lands somewhere near forty
+million rows.
+
+It is destructive, so point it only at a sandbox. It also refuses to run while
+the warehouse still holds an earlier rung, because reseeding on top of one
+breaks the customers upsert on its unique email constraint and would otherwise
+mix two rungs into one measurement. Clear the destinations first, or pass
+`--force` for a source-only measurement.
+
+```bash
+bash scripts/with_cluster.sh python3 scripts/benchmark.py --scale 1000000
+```
+
+The script stops after seeding, because the pipelines have not seen the new
+rows yet. Run both DAGs, wait for them to finish, then re-run without
+`--scale`:
+
+```bash
+kubectl exec -n etl deploy/airflow-scheduler -- airflow dags trigger ingest_source_to_bronze
+kubectl exec -n etl deploy/airflow-scheduler -- airflow dags trigger spark_transform_silver
+kubectl exec -n etl deploy/airflow-scheduler -- airflow dags list-runs -d ingest_source_to_bronze --state running
+```
+
+Pipe 3 needs no trigger — Debezium streams the new rows as they land.
+
+Check that the pipelines actually caught up before believing the numbers. B3
+prints the rows each store holds, and if those three counts have not moved
+since the reseed, the latency table is describing the previous dataset.
 
 End-to-end freshness is not measured here. It has to be sampled while the
 pipelines run rather than once from a laptop, so the ingestion DAG emits it
@@ -840,6 +887,41 @@ Prefer this to `kubectl patch`. A patch sets the one field you name and leaves
 every other field at whatever the live object already had, so a manifest change
 beside it is silently not applied — and on a StatefulSet it rolls the pod,
 which takes the Debezium task down with it (see below).
+
+`kubectl rollout restart` is the same trap wearing a friendlier name. It
+recreates the pods from the spec the API server already holds, so a manifest
+you have only pulled is not in it: the pod comes back healthy, identical, and
+still missing your change. It looks like the change did not work rather than
+like it was never applied. The pulled file reaches the cluster through
+`deploy.sh` or not at all.
+
+### Restarting postgres-dest makes the next lakehouse query fail
+
+```text
+Cannot check and eventually update SQL schema
+```
+
+Pipe 2 is not independent of Pipe 1's database. The Iceberg catalog is the
+JDBC catalog, and its backing store is `postgres-dest` itself, in the
+`iceberg_catalog` schema (`k8s/trino/helm-values.yaml:20-26`). Table metadata
+lives there; only the data files are in SeaweedFS.
+
+So bouncing `postgres-dest` — a redeploy, a rollout, an OOMKill — leaves Trino
+holding pooled connections to a server that has gone. The first query after
+fails while the catalog cannot validate its schema tables, and the pool
+reopens behind it, so the second query usually succeeds. In a benchmark run
+that surfaces as exactly one failed lakehouse cell, whichever query happened
+to run first, which reads like a problem with that query.
+
+Nothing to fix. Re-run, and if it persists check `postgres-dest` is actually
+up and the `iceberg_catalog` schema is still there:
+
+```bash
+kubectl exec -n etl postgres-dest-0 -- psql -U destuser -d destdb -c '\dn iceberg_catalog'
+```
+
+Worth knowing before you plan maintenance: the warehouse and the lakehouse
+share a blast radius that the architecture diagram does not show.
 
 ### The mirror stopped updating, but the connector says RUNNING
 
