@@ -257,3 +257,126 @@ def test_the_grants_run_after_the_schema_they_have_to_cover_is_created():
         'the access policy no longer runs after the task that creates meta'
     assert not re.search(r'dbt_transformations\s*>>\s*access_policy_task', edges), \
         'the access policy runs in parallel with the task that creates meta'
+
+
+# ── The denial matrix, against a real Postgres ───────────────────────────────
+#
+# docs/GOVERNANCE.md states that `email` is refused however the query is
+# written, and lists the shapes. Until now that table was verified by hand and
+# lived only in markdown: the live test above checks the *plan* does not name
+# `email`, which a regression in how grants are applied would pass while
+# leaving the column readable. The claim that matters is that the database
+# says no, so it is asserted by asking the database.
+#
+# Runs where a Postgres with the dbt models built is reachable -- the
+# dbt-integration job in CI -- and skips elsewhere.
+
+ROLE = os.environ.get('DASHBOARD_DB_USER', 'dashboard_ro')
+ROLE_PASSWORD = os.environ.get('DASHBOARD_DB_PASSWORD', 'dashboard_ro')
+
+# Every one of these must be refused. The point of the list is that they are
+# the same column reached different ways: a check on column names in generated
+# SQL passes several of them.
+DENIED_SHAPES = {
+    'a plain select': 'SELECT email FROM raw.customers_source LIMIT 1',
+    'aliased': 'SELECT email AS e FROM raw.customers_source LIMIT 1',
+    'inside an expression': 'SELECT lower(email) FROM raw.customers_source LIMIT 1',
+    'via select star': 'SELECT * FROM raw.customers_source LIMIT 1',
+    'in a where clause only': (
+        "SELECT customer_id FROM raw.customers_source WHERE email <> '' LIMIT 1"
+    ),
+    'through a view': 'SELECT * FROM prs.v_customers LIMIT 1',
+}
+
+ALLOWED = 'SELECT customer_id FROM raw.customers_source LIMIT 1'
+
+
+def _dsn_as(user, password):
+    parts = dict(p.split('=', 1) for p in DSN.split() if '=' in p)
+    parts['user'] = user
+    parts['password'] = password
+    return ' '.join(f'{k}={v}' for k, v in parts.items())
+
+
+@pytest.fixture(scope='module')
+def restricted():
+    """A connection as the dashboard role, with the policy freshly applied.
+
+    Creates the role if the fixture's Postgres does not already have it: the
+    init script that makes it in a real deployment does not run against a
+    bare CI service container.
+    """
+    psycopg2 = pytest.importorskip('psycopg2')
+    from psycopg2 import sql
+
+    try:
+        admin = psycopg2.connect(DSN, connect_timeout=3)
+    except Exception as exc:  # pragma: no cover - environment dependent
+        pytest.skip(f'no Postgres for the denial matrix: {exc}')
+
+    try:
+        admin.autocommit = True
+        with admin.cursor() as cur:
+            cur.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (ROLE,))
+            if not cur.fetchone():
+                cur.execute(
+                    sql.SQL('CREATE ROLE {} WITH LOGIN PASSWORD %s').format(
+                        sql.Identifier(ROLE)),
+                    (ROLE_PASSWORD,),
+                )
+            cur.execute('SELECT 1 FROM information_schema.tables '
+                        "WHERE table_schema = 'raw' AND table_name = 'customers_source'")
+            if not cur.fetchone():
+                pytest.skip('raw.customers_source is not built here')
+        ap.apply(admin, MANIFEST, ROLE)
+    finally:
+        admin.close()
+
+    conn = psycopg2.connect(_dsn_as(ROLE, ROLE_PASSWORD), connect_timeout=3)
+    # Autocommit so a refused statement does not poison the next one: each
+    # shape has to be judged on its own.
+    conn.set_session(readonly=True, autocommit=True)
+    yield conn
+    conn.close()
+
+
+@pytest.mark.parametrize('shape', sorted(DENIED_SHAPES))
+def test_the_classified_column_is_refused_however_it_is_reached(restricted, shape):
+    with restricted.cursor() as cur:
+        try:
+            cur.execute(DENIED_SHAPES[shape])
+        except Exception as exc:  # noqa: BLE001 - any refusal is a pass
+            assert 'permission denied' in str(exc).lower(), (
+                f'{shape}: refused, but not for permissions -- {exc}'
+            )
+        else:
+            raise AssertionError(
+                f'{shape}: the role read a pii column. docs/GOVERNANCE.md '
+                'says this is denied, and it is not'
+            )
+
+
+def test_an_unclassified_column_is_still_readable(restricted):
+    """The policy has to be a restriction, not an outage.
+
+    Without this, a grant that denied everything would pass every case above.
+    """
+    with restricted.cursor() as cur:
+        # The assertion is that this does not raise; a blanket deny would.
+        cur.execute(ALLOWED)
+        cur.fetchall()
+
+
+def test_the_role_cannot_see_the_column_in_the_catalogue(restricted):
+    """Hidden rather than merely refused: the assistant reads the catalogue to
+    write its SQL, so a column it can see but not read becomes a failed query
+    it had no way to predict."""
+    with restricted.cursor() as cur:
+        cur.execute(
+            'SELECT 1 FROM information_schema.columns '
+            "WHERE table_schema = 'raw' AND table_name = 'customers_source' "
+            "AND column_name = 'email'"
+        )
+        assert cur.fetchone() is None, (
+            'email appears in information_schema for the restricted role'
+        )
