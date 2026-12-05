@@ -49,3 +49,7 @@ node_modules/
 dbt-mcp/
 # Offline Spark JARs dropped in for restricted networks (see the README there)
 docker/airflow/jars/*.jar
+# Written by `next dev` on every start (next/dist/server/lib/generate-agent-files.js).
+# Tracking it means an unrelated diff in every UI branch; its contents are
+# regenerated from the installed Next version, so there is nothing to preserve.
+ui/AGENTS.md
