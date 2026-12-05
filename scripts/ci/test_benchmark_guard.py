@@ -88,11 +88,12 @@ except Exception as e:  # noqa: BLE001
     check("unset TRINO_URL is refused", False, f"wrong error type: {type(e).__name__}")
 
 
-# 5. Reseeding on top of a populated warehouse must be refused. It breaks
-#    ingest outright (the customers upsert is ON CONFLICT (customer_id) while
-#    email carries its own unique constraint, so a regenerated email collides
-#    with a leftover row), and even surviving it would measure each rung over
-#    a mixture of itself and its predecessor.
+# 5. Reseeding on top of a populated warehouse must be refused. The customers
+#    upsert is ON CONFLICT (customer_id), so leftover rows survive a reseed
+#    and a regenerated email can collide with one of them -- raw does not
+#    constrain email, so that lands quietly and only dbt reports it. And even
+#    without that, each rung would be measured over a mixture of itself and
+#    its predecessor.
 _real_pg = bench.pg_query
 try:
     # assert_destination_empty rather than reseed: reseed runs the real
