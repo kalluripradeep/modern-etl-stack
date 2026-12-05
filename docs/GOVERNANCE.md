@@ -160,6 +160,30 @@ exclusion existed only as a sentence the model was free to disregard. The
 refusal is returned to the model rather than raised, so it can say what
 happened; the attempt and the reason are both kept in the provenance record.
 
+### Quality is a Pipe 1 measurement, wherever it appears
+
+dbt runs against the warehouse. Its `run_results.json` is the only source of
+test outcomes, so `meta.dbt_quality` can only ever hold rows for tables dbt
+knows about -- the warehouse's own sources and models. The lakehouse's
+`iceberg.lake.orders` and the mirror's `mirror.orders_current` are not in its
+graph and never will be.
+
+So for two of the three stores the quality input is **structurally** absent,
+not merely unpopulated, and the warning that travels with it carries no
+information there. The prompt used to say "quality unknown (no dbt tests)",
+which reads as an oversight someone could correct and invites the conclusion
+that those stores are less trustworthy than the warehouse. They are not; the
+question was never put to them.
+
+The warehouse's score is not borrowed for the other two, although all three
+land the same source rows. A broken Spark transform would leave the lakehouse
+wrong in a way the warehouse's tests would pass, and a quality figure that
+cannot see that failure is worse than no figure.
+
+Closing this properly means tests that run against each store, which is a
+larger piece of work than the routing layer. Until then: `quality_warn_below`
+governs Pipe 1.
+
 ### What the routing decision does not consider
 
 The proposal in #231 named five inputs for this decision. Three are
