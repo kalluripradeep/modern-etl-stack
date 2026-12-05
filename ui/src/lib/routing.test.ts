@@ -121,3 +121,20 @@ test('the description carries the measurement, so the answer can cite it', () =>
   assert.match(text, /7s behind/);
   assert.match(text, /State which store you used/);
 });
+
+test('a score that could not be read does not pose as a store nobody tested', () => {
+  const unreadable = describeVerdicts(
+    assess([reading({ quality: null, qualityUnreadable: true })], POLICY),
+  );
+  const untested = describeVerdicts(
+    assess([reading({ quality: null })], POLICY),
+  );
+
+  // The bug this covers: both arrived as quality === null, so a governance
+  // layer that had been locked out of meta.dbt_quality described itself in
+  // the same words as one measuring a store dbt has never covered.
+  assert.notEqual(unreadable, untested);
+  assert.match(unreadable, /could not be read/);
+  assert.doesNotMatch(unreadable, /not measured for this store/);
+  assert.match(untested, /not measured for this store/);
+});

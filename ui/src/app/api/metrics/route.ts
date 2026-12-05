@@ -13,10 +13,24 @@
  */
 import { NextResponse } from 'next/server';
 import { snapshot, render, type Sample } from '@/lib/metrics';
-import { measureStores } from '@/lib/store-health';
+import { measureStores, qualityTableAbsent } from '@/lib/store-health';
 import { queryWarehouse } from '@/lib/datastores';
 
 export const dynamic = 'force-dynamic';
+
+/**
+ * The governance layer reporting on its own blindness (phase 5).
+ *
+ * Alert on this rather than on a quality score going missing: a missing
+ * score is indistinguishable from a table nobody has tested, and this is
+ * not. 1 means the scores exist and the service cannot see them.
+ */
+const READ_FAILED = (value: number): Sample => ({
+  name: 'etl_quality_read_failed',
+  help: '1 when meta.dbt_quality exists but could not be read. Blind, not untested.',
+  type: 'gauge',
+  values: [{ labels: {}, value }],
+});
 
 /**
  * Per-table dbt test outcomes (phase 1).
@@ -61,11 +75,16 @@ async function qualitySamples(): Promise<Sample[]> {
         type: 'gauge',
         values: [{ labels: {}, value: untested }],
       },
+      READ_FAILED(0),
     ];
-  } catch {
+  } catch (err) {
     // meta.dbt_quality does not exist until the ingest DAG has run once.
     // A scrape should degrade to fewer metrics, never to a 500.
-    return [];
+    if (qualityTableAbsent(err)) return [];
+    // Anything else means the table is there and we cannot read it. Emitting
+    // nothing would look identical to a stack that has not run the DAG yet,
+    // so the one fact worth alerting on would be the one fact absent.
+    return [READ_FAILED(1)];
   }
 }
 

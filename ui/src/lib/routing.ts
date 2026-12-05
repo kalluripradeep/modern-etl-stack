@@ -37,6 +37,12 @@ export interface StoreReading {
   freshnessSeconds: number | null;
   /** dbt test score, or null when the store has no tests -- unknown, not good. */
   quality: number | null;
+  /**
+   * True when the score could not be read at all, as against not existing.
+   * Left optional so a caller that cannot tell the two apart says nothing
+   * rather than claiming the read succeeded.
+   */
+  qualityUnreadable?: boolean;
 }
 
 export interface StoreVerdict extends StoreReading {
@@ -111,8 +117,14 @@ export function describe(
     // absent tests reads as an oversight somebody could correct, and invites
     // the conclusion that those two stores are less trustworthy, when the
     // truth is the question was never put to them. See docs/GOVERNANCE.md.
-    const quality =
-      v.quality === null ? 'quality not measured for this store' : 'quality ' + v.quality;
+    //
+    // A failed read is a third thing again, and the one worth saying out
+    // loud: the scores are there and this service cannot see them.
+    const quality = v.qualityUnreadable
+      ? 'quality could not be read -- the score may exist and is not visible here'
+      : v.quality === null
+        ? 'quality not measured for this store'
+        : 'quality ' + v.quality;
     const status = v.eligible ? 'USABLE' : 'DO NOT USE';
     return '- ' + v.store + ' (' + label + '): ' + status + ' -- ' + v.reason + '; ' + quality;
   });

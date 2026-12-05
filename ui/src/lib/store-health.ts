@@ -31,13 +31,34 @@ function firstNumber(rows: unknown[][]): number | null {
 }
 
 /**
+ * True when meta.dbt_quality simply is not there yet.
+ *
+ * Phase 1 creates `meta` the first time the ingest DAG runs, so its absence
+ * is a stage of setup, not a fault. Every other failure means the opposite:
+ * the scores exist and this service cannot see them. The usual cause is the
+ * role missing USAGE on `meta` -- airflow/dags/access_policy.py records that
+ * biting once already, where "the assistant was granted SELECT on
+ * meta.dbt_quality and still could not read it".
+ *
+ * Collapsing the two into one empty result is what let that go unnoticed:
+ * a blind governance layer reported itself as an untested one. Exported so
+ * the metrics route classifies it the same way rather than keeping a second
+ * copy of this judgement.
+ */
+export function qualityTableAbsent(err: unknown): boolean {
+  // undefined_table, invalid_schema_name
+  const code = (err as { code?: string } | null)?.code;
+  return code === '42P01' || code === '3F000';
+}
+
+/**
  * dbt test scores, keyed by physical table name (phase 1).
  *
- * A missing meta schema is not an error: it means the ingest DAG has not run
- * since phase 1 landed. Every store is then "unknown", which the policy
- * already treats as not-passing rather than as healthy.
+ * Returns {} when the DAG has not run yet and null when the table could not
+ * be read -- the caller must be able to tell "nobody has measured" from
+ * "measured, and withheld from us".
  */
-async function qualityByTable(): Promise<Record<string, number | null>> {
+async function qualityByTable(): Promise<Record<string, number | null> | null> {
   try {
     const result = await queryWarehouse(
       'SELECT table_name, score FROM meta.dbt_quality',
@@ -47,8 +68,8 @@ async function qualityByTable(): Promise<Record<string, number | null>> {
       scores[String(name)] = score === null ? null : Number(score);
     }
     return scores;
-  } catch {
-    return {};
+  } catch (err) {
+    return qualityTableAbsent(err) ? {} : null;
   }
 }
 
@@ -109,7 +130,8 @@ async function takeReadings(now: number): Promise<StoreVerdict[]> {
         store,
         slaSeconds: def.slaFreshnessSeconds,
         freshnessSeconds,
-        quality: probeTable in quality ? quality[probeTable] : null,
+        quality: quality && probeTable in quality ? quality[probeTable] : null,
+        qualityUnreadable: quality === null,
       };
     }),
   );
