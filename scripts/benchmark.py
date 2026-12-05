@@ -96,6 +96,20 @@ REPEATS = int(os.environ.get("BENCHMARK_REPEATS", "7"))
 WARMUP = int(os.environ.get("BENCHMARK_WARMUP", "1"))
 
 
+def progress(msg=""):
+    """Say which cell is running, on stderr so stdout stays pipeable.
+
+    Fifteen cells at BENCHMARK_REPEATS=50, with the slowest near twenty
+    seconds, is a long time to look at a heading and wonder whether anything
+    is happening. Overwrites itself on a terminal and prints plainly when
+    redirected, so a captured log does not fill with carriage returns.
+    """
+    if sys.stderr.isatty():
+        print(f"\r  {msg:<72}", end="", file=sys.stderr, flush=True)
+    elif msg:
+        print(f"  {msg}", file=sys.stderr, flush=True)
+
+
 # ── The stores ───────────────────────────────────────────────────────────────
 # Names and dialects come from the manifest's `stores` section, not from a
 # copy kept here. Each pipeline lands the same tables under different names
@@ -287,8 +301,10 @@ def bench_queries():
             error = None
             try:
                 for _ in range(WARMUP):
+                    progress(f"{qname} - {store} - warmup")
                     run_on(store, sql)
-                for _ in range(REPEATS):
+                for i in range(REPEATS):
+                    progress(f"{qname} - {store} - {i + 1}/{REPEATS}")
                     t0 = time.perf_counter()
                     run_on(store, sql)
                     timings.append((time.perf_counter() - t0) * 1000.0)
@@ -304,6 +320,8 @@ def bench_queries():
                 results.setdefault(qname, {})[store] = {
                     "p50_ms": round(p50, 2), "p95_ms": round(p95, 2), "samples": timings,
                 }
+    progress()
+    print("", file=sys.stderr)
     table(["query", "pipeline", "p50 ms", "p95 ms", "note"], rows)
     print(f"\n  {WARMUP} warmup run(s) discarded, {REPEATS} timed runs per cell.")
     print("  Percentiles are nearest-rank, not interpolated.")
@@ -417,6 +435,9 @@ def bench_storage(source_rows):
         results["lakehouse_snapshots"] = snaps
     print("  Data files only for Iceberg; warehouse figure is pg_total_relation_size")
     print("  (heap + indexes + TOAST), so the three are not like-for-like internals.")
+    print("  The three stores are not given like-for-like hardware either --")
+    print("  see 'What each store was given' in docs/BENCHMARKING.md before")
+    print("  reading the latency table as an engine comparison.")
     return results
 
 
@@ -502,7 +523,16 @@ def reseed(n_orders, force=False):
     os.environ.setdefault("NUM_PRODUCTS", str(max(50, n_orders // 1000)))
 
     t0 = time.perf_counter()
-    spec.loader.exec_module(mod)
+    try:
+        spec.loader.exec_module(mod)
+    except ModuleNotFoundError as e:
+        # The seeder runs here, in the laptop's interpreter, not in the Airflow
+        # image where the DAGs live -- so its dependencies have to be installed
+        # locally and the traceback otherwise points at a file nobody edited.
+        raise BenchmarkError(
+            f"the seeder needs {e.name}, which is not installed here. "
+            "pip install -r requirements.txt"
+        ) from None
     # main() sits behind an `if __name__ == "__main__"` guard, so importing
     # the module defines the generators without running any of them.
     mod.main()
