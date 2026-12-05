@@ -58,6 +58,18 @@ spec:
         - checkpoint_completion_target=0.9
         - -c
         - max_wal_size=1GB
+        # Parallel query needs spare cores to be worth anything, and the limit
+        # below is one. The leader and its two default workers would contend
+        # for the same core, paying worker startup, tuple queues and a shared
+        # hash table in /dev/shm for no parallelism at all -- and it was that
+        # hash table that failed the three-table join in #258, first at 16MB
+        # and then, with /dev/shm raised, at 64MB. Sizing the mount against it
+        # is guesswork; the allocation only exists because of this setting.
+        #
+        # Raise this to 2 the moment limits.cpu goes above 1. The guard in
+        # scripts/ci/test_dest_shared_memory.py keeps the two in step.
+        - -c
+        - max_parallel_workers_per_gather=0
         resources:
           requests:
             memory: "512Mi"

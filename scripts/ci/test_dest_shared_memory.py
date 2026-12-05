@@ -17,7 +17,18 @@ That is a configuration limit reported as a failed measurement, which is what
 max_connections did to the ladder in #188.
 
 The tmpfs counts against the container's memory limit, so the size is not a
-free number: it has to leave postgres room to hit its own limits first.
+free number: it has to leave postgres room to hit its own limits first. And
+sizing it against the join was guesswork -- raised to 256Mi, the same query
+failed again asking for 64MB instead of 16MB. So the mount stays, because it
+is right the moment there are cores to parallelise over, but what actually
+settles it is not asking for the segment at all.
+
+Parallel query needs spare cores. The container is limited to one, where a
+leader and two workers contend for the same core and pay startup, tuple queues
+and a shared hash table for no parallelism. `max_parallel_workers_per_gather`
+is therefore 0 while `limits.cpu` is 1, and these two have to move together --
+raising the CPU without raising the parallelism silently keeps the warehouse
+single-threaded, which is the kind of thing that gets measured and published.
 
 Both deployments have to carry it. A value set on one side only is the shape
 of #192, wrong in k8s and compose alike and unnoticed because only one of
@@ -86,3 +97,35 @@ def test_both_deployments_set_it():
         "and this side was not, which is how #192 stayed hidden"
     )
     assert to_bytes(svc["shm_size"]) > DEFAULT_SHM
+
+
+def args():
+    """The `-c key=value` list postgres is started with, as a dict."""
+    pg, _ = shm()
+    out = {}
+    for a in pg["args"]:
+        if "=" in a:
+            k, _, v = a.partition("=")
+            out[k.strip()] = v.strip()
+    return out
+
+
+def test_parallelism_matches_the_cores_the_container_actually_has():
+    pg, _ = shm()
+    cpu = pg["resources"]["limits"]["cpu"]
+    # "1" or 1 means one core; anything with an `m` suffix is a fraction of one.
+    one_core = str(cpu) == "1" or str(cpu).endswith("m")
+    setting = args().get("max_parallel_workers_per_gather")
+
+    if one_core:
+        assert setting == "0", (
+            f"limits.cpu is {cpu!r} but max_parallel_workers_per_gather is "
+            f"{setting!r} — the workers would contend for one core and allocate "
+            "a shared hash table in /dev/shm to do it (#258)"
+        )
+    else:
+        assert setting != "0", (
+            f"limits.cpu is {cpu!r} but parallel query is switched off — the "
+            "warehouse stays single-threaded on a box with cores to spare"
+        )
+
