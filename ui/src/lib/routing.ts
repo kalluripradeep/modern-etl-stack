@@ -106,8 +106,13 @@ export function describe(
 ): string {
   const lines = verdicts.map((v) => {
     const label = labels[v.store] ?? v.store;
+    // Not "no dbt tests": dbt runs against the warehouse, so it has nothing
+    // to say about the lakehouse or the mirror and never will. Naming the
+    // absent tests reads as an oversight somebody could correct, and invites
+    // the conclusion that those two stores are less trustworthy, when the
+    // truth is the question was never put to them. See docs/GOVERNANCE.md.
     const quality =
-      v.quality === null ? 'quality unknown (no dbt tests)' : 'quality ' + v.quality;
+      v.quality === null ? 'quality not measured for this store' : 'quality ' + v.quality;
     const status = v.eligible ? 'USABLE' : 'DO NOT USE';
     return '- ' + v.store + ' (' + label + '): ' + status + ' -- ' + v.reason + '; ' + quality;
   });

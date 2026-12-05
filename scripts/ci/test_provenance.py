@@ -89,3 +89,38 @@ def test_column_exposure_over_reports_rather_than_under_reports():
         'the approximation is no longer disclosed where someone would read it'
     assert 'would not be if it drove masking' in PROV, \
         'the limit on what this may be used for is no longer stated'
+
+
+def test_the_keyless_path_does_not_invent_figures():
+    """No key means no model, no store, no measurement -- and so no number.
+
+    It used to answer anyway: "I've scanned the Silver Layer. There are
+    currently 11,000 total orders", with a status breakdown beneath it.
+    Nothing had been scanned. The "Demo Mode" label does not redeem it, since
+    the sentence beside it still claims a scan and a screenshot of the table
+    is indistinguishable from a real answer.
+
+    A platform whose argument is that a figure must not be presented as
+    current unless it was measured cannot keep a path that fabricates one.
+    """
+    route = (REPO / 'ui' / 'src' / 'app' / 'api' / 'chat' / 'route.ts').read_text(encoding='utf-8')
+    body = re.search(r'async function handleSimulatedResponse\((.*?)\n}\n', route, re.S)
+    assert body, 'handleSimulatedResponse not found'
+    text = body.group(1)
+
+    # The comment explaining the removal necessarily quotes the old numbers,
+    # so judge the strings the user is actually shown.
+    shown = '\n'.join(
+        line for line in text.split('\n') if not line.strip().startswith('//')
+    )
+
+    assert not re.search(r'\|\s*\d[\d,]*\s*\|', shown), (
+        'the keyless path renders a table of figures it did not measure'
+    )
+    assert not re.search(r'\b\d[\d,]{3,}\b', shown), (
+        'the keyless path states a row count it never queried'
+    )
+    for claim in ('scanned', "I've scanned", 'currently'):
+        assert claim.lower() not in shown.lower(), (
+            f'the keyless path claims {claim!r} without touching a store'
+        )

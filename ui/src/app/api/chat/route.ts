@@ -395,27 +395,28 @@ ${describeStores(verdicts)}`;
 
 // --- DEMO MODE HANDLER (no API key configured) ---
 async function handleSimulatedResponse(q: string) {
-  const lowerQ = (q || '').toLowerCase();
-
-  if (lowerQ.includes('order') || lowerQ.includes('how many')) {
-    return NextResponse.json({
-      role: 'assistant',
-      content: `### 🧪 Demo Mode (Simulated AI)
-I've scanned the **Silver Layer**. There are currently **11,000 total orders** in the system.
-
-| Status | Count |
-| :--- | :--- |
-| Shipped | 2,450 |
-| Delivered | 2,100 |
-| Cancelled | 1,900 |
-| Pending | 4,550 |
-
-*(Note: To enable Real AI reasoning, add an Anthropic API key to the .env file)*`,
-    });
-  }
-
+  // Without a key there is no model, and therefore no measurement, no store
+  // and no provenance. This used to answer anyway: "I've scanned the Silver
+  // Layer. There are currently 11,000 total orders", with a status breakdown
+  // underneath. Nothing had been scanned and no store had been consulted.
+  //
+  // A platform whose argument is that a figure must not be presented as
+  // current unless it was measured cannot have a path that invents one. The
+  // "Demo Mode" label does not fix it: the sentence beside it still claims a
+  // scan, and a screenshot of that table is indistinguishable from a real
+  // answer.
+  //
+  // So it says what it can and nothing more.
+  void q;
   return NextResponse.json({
     role: 'assistant',
-    content: "I'm currently in **Demo Mode**. I can answer questions about orders, revenue, and trends. \n\n*To unlock my full potential, please provide an API key in the backend configuration.*",
+    content: `### Demo mode — no API key configured
+
+I cannot answer this. Without \`ANTHROPIC_API_KEY\` there is no model to write a
+query, so no store was consulted and no freshness was measured.
+
+Rather than show you a plausible number, here is nothing. Set the key and ask
+again, and the reply will carry the store it came from, the SQL it ran and how
+far behind that store was.`,
   });
 }
