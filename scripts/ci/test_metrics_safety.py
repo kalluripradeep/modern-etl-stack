@@ -144,3 +144,35 @@ def test_a_live_scrape_is_valid_exposition_format(scraped):
         if not line or line.startswith('#'):
             continue
         assert re.match(r'^[a-z_]+(\{[^}]*\})? -?[0-9.e+]+$', line), line
+
+
+def test_a_store_that_refused_is_not_counted_as_one_that_answered():
+    """`storesQueried` and `etl_answers_total` answer different questions.
+
+    `storesQueried` is the audit record: every store the run touched,
+    refusals and errors included, because an attempt is part of what
+    happened. `etl_answers_total` is where the reader's figures came from.
+
+    Counting the first as the second puts a store that returned nothing on a
+    panel of answers. #263 made it easy to reach by recording policy refusals
+    in the query log: a request where the mirror was withheld for staleness
+    still incremented etl_answers_total{store="mirror"}, so a mirror that
+    refused every request all day would look like it served them.
+    """
+    call = [
+        line for line in _code_only(CHAT).split('\n')
+        if 'recordAnswer(' in line
+    ]
+    assert call, 'recordAnswer is no longer called from the chat route'
+    assert not any('storesQueried' in line for line in call), (
+        'recordAnswer is passed storesQueried, which includes stores that '
+        'refused or errored; a store that returned nothing is counted as '
+        'having answered'
+    )
+
+    helper = re.search(r'function storesThatAnswered\((.*?)\n}', _code_only(CHAT), re.S)
+    assert helper, 'no helper separating stores that answered from stores tried'
+    assert '.error' in helper.group(1), (
+        'storesThatAnswered does not filter on the error field, so a refused '
+        'or failed query still counts as an answer'
+    )

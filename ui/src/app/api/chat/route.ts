@@ -273,6 +273,12 @@ function recordProvenance(
   return record;
 }
 
+/** Stores that actually returned rows, as against stores the run tried. */
+function storesThatAnswered(log: QueryRecord[]): string[] {
+  return [...new Set(log.filter((q) => !q.error).map((q) => q.store))].sort();
+}
+
+
 export async function POST(request: Request) {
   const { query } = await request.json();
   const apiKey = process.env.ANTHROPIC_API_KEY;
@@ -363,7 +369,13 @@ ${describeStores(verdicts)}`;
       .trim();
 
     const record = recordProvenance(traceId, query, queryLog, verdicts, Boolean(text));
-    if (text) recordAnswer(record.storesQueried);
+    // `storesQueried` is the audit answer -- every store the run touched,
+    // including the ones that refused or errored, because an attempt is part
+    // of what happened. `etl_answers_total` is a different question: which
+    // store the reader's figures came from. Counting the first as the second
+    // makes a store that returned nothing appear on a panel of answers, and
+    // #263 made that easy to reach by recording policy refusals in the log.
+    if (text) recordAnswer(storesThatAnswered(queryLog));
     else recordRefusal();
     return NextResponse.json({
       role: 'assistant',
