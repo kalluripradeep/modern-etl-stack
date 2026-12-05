@@ -150,6 +150,16 @@ store declares, and a store outside its SLA is not offered. When none is
 usable the model is told to say so rather than fall back to the least stale
 one. See `docs/BENCHMARKING.md` for the measurement side.
 
+**Not offered means refused, not discouraged.** The verdicts reach the
+function that runs the query, and a tool call against an excluded store is
+turned back with the measured reason instead of executing. That boundary was
+added after the stack was brought up on 2026-12-05 with the mirror inside its
+SLA and then allowed to go stale: the prompt correctly marked every store DO
+NOT USE, and `query_mirror` ran anyway and returned rows, because the
+exclusion existed only as a sentence the model was free to disregard. The
+refusal is returned to the model rather than raised, so it can say what
+happened; the attempt and the reason are both kept in the provenance record.
+
 ### What the routing decision does not consider
 
 The proposal in #231 named five inputs for this decision. Three are

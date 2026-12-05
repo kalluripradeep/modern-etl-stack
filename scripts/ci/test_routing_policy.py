@@ -125,3 +125,35 @@ def test_the_prompt_no_longer_claims_a_freshness_it_has_not_measured():
             )
 
     assert 'measureStores' in route, 'route.ts does not measure store health'
+
+
+def test_the_exclusion_is_enforced_where_the_query_runs():
+    """`stale_excludes_store` has to mean more than a sentence in the prompt.
+
+    Brought up on 2026-12-05 with the mirror inside its SLA and then let go
+    stale, the assistant called query_mirror against a store the same request
+    had just marked DO NOT USE, got the rows, and recorded the question as
+    answered. The prompt said the right thing; nothing at the tool boundary
+    read it.
+
+    So the verdicts have to reach the function that runs the query, and it has
+    to refuse on them. Both halves are asserted: a signature that takes the
+    verdicts is no use if nothing consults them.
+    """
+    route = (REPO / 'ui' / 'src' / 'app' / 'api' / 'chat' / 'route.ts').read_text(encoding='utf-8')
+
+    body = re.search(r'async function executeTool\((.*?)\n}\n', route, re.S)
+    assert body, 'executeTool not found in route.ts'
+    source = body.group(1)
+
+    assert 'verdicts' in source.split(')')[0], (
+        'executeTool does not take the verdicts, so it cannot refuse a store '
+        'the routing policy excluded'
+    )
+    assert re.search(r'!\s*\w*[Vv]erdict\w*\.eligible', source), (
+        'executeTool never checks eligible; the exclusion is prompt text and '
+        'the tool it describes stays callable'
+    )
+    assert re.search(r'executeTool\([^)]*verdicts[^)]*\)', route), (
+        'the caller does not pass the verdicts into executeTool'
+    )
