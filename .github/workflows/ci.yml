@@ -37,6 +37,22 @@ jobs:
           python scripts/generate_pipeline_assets.py --check
       - name: Verify dashboard and alert metrics exist in the statsd mapping
         run: python scripts/check_dashboard_metrics.py
+      - name: Governance guards
+        # Every phase of #231 has a guard and none of them ran here. The other
+        # pytest-style guards in this file carry an `if __name__ == "__main__"`
+        # block so `python <file>` executes them; these do not, so invoking
+        # them the same way collected nothing and exited 0 -- a check that
+        # exists and is never read, which is the failure these guards are for.
+        #
+        # Run with pytest, per file rather than over the directory:
+        # test_dbt_artifacts.py's conn() fixture drops the `meta` schema from
+        # whatever DEST_DB_* points at, which is fine against a throwaway
+        # service container and destructive against a live stack. It and
+        # test_access_policy.py's live half belong to dbt-integration, where
+        # there is a database for them.
+        run: |
+          pip install pytest pyyaml
+          python -m pytest -q             scripts/ci/test_data_contract.py             scripts/ci/test_routing_policy.py             scripts/ci/test_provenance.py             scripts/ci/test_metrics_safety.py             scripts/ci/test_kafka_retention.py             scripts/ci/test_dest_shared_memory.py
       - name: Verify the e2e suite cannot report a pass it did not earn
         # See #149: the suite reported a healthy pipeline while never
         # reading the lakehouse. Runs offline, no cluster needed.
@@ -425,3 +441,18 @@ jobs:
           dbt deps
           dbt run
           dbt test
+      - name: Access policy against a real database
+        # docs/GOVERNANCE.md says `email` is refused however the query is
+        # written -- aliased, in an expression, through a view -- and that
+        # table was verified by hand. Here the database is asked. Needs the
+        # dbt models above, so it runs in this job and nowhere else.
+        env:
+          DEST_DB_HOST: localhost
+          DEST_DB_USER: destuser
+          DEST_DB_PASSWORD: destpass
+          DEST_DB_NAME: destdb
+          DEST_DB_PORT: '5432'
+          META_TEST_DSN: host=localhost port=5432 dbname=destdb user=destuser password=destpass
+        run: |
+          pip install pytest pyyaml psycopg2-binary
+          python -m pytest -q scripts/ci/test_access_policy.py scripts/ci/test_dbt_artifacts.py
