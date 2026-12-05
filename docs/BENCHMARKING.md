@@ -30,6 +30,50 @@ talking about.
 `scripts/benchmark.py` is the tool that compares all three, on the same rows at
 the same moment. The two answer different questions.
 
+## What each store was given
+
+`scripts/benchmark.py` asks the same five questions of all three stores. It
+does not give them the same machine to answer on, and the gap is wide enough
+that the latency table cannot be read as an engine comparison without it.
+
+| Pipe | Pods | CPU limit each | **Total CPU** | Memory each | **Total memory** |
+|---|---|---|---|---|---|
+| 1 · warehouse (PostgreSQL) | 1 | 1 | **1** | 2Gi | **2Gi** |
+| 3 · mirror (ClickHouse) | 1 | 2 | **2** | 4Gi | **4Gi** |
+| 2 · lakehouse (Trino) | 1 coordinator + 2 workers | 2 | **6** | 4Gi | **12Gi** |
+
+The lakehouse has **six times the CPU and six times the memory** of the
+warehouse. The mirror has twice. So a result like "the lakehouse answered the
+full scan in 397ms against the warehouse's 6690ms" is a seventeen-fold gap
+measured across a six-fold difference in hardware — the direction is real and
+the ordering is almost certainly right, but the multiple is not an engine
+property and should never be published as one.
+
+Two honest ways to use this:
+
+- **Say what each store was given**, and present the numbers as a comparison of
+  the deployment as configured. This is defensible and it is what the figures
+  already support.
+- **Level the hardware** by raising `k8s/postgres-dest/statefulset.yaml` to
+  2 CPU / 4Gi and dropping `server.workers` in `k8s/trino/helm-values.yaml` to
+  match, then re-run everything. This answers a different and more interesting
+  question, and it invalidates every figure collected before it.
+
+What is not honest is quoting the multiples without the table.
+
+### Parallel query and the CPU limit move together
+
+The warehouse is the one store whose configuration has to be read against its
+CPU limit. `max_parallel_workers_per_gather` is **0** while `limits.cpu` is 1,
+because a leader and two workers on one core contend for that core while
+paying worker startup, tuple queues and a shared hash table in `/dev/shm` for
+parallelism they cannot have. That hash table is what failed the three-table
+join in #258 — twice, at 16MB and then at 64MB after `/dev/shm` was raised.
+
+So the warehouse figures are **single-threaded PostgreSQL**. Raising the CPU
+limit without also raising the parallelism leaves them that way, silently;
+`scripts/ci/test_dest_shared_memory.py` fails the build if the two drift apart.
+
 ## Baseline the system before every run
 
 A ladder run takes the stack as it finds it. Checks 1 to 4 run before you
