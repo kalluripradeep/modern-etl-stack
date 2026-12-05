@@ -459,15 +459,17 @@ def assert_destination_empty(force=False):
 
     Two separate things go wrong otherwise, and neither announces itself.
 
-    Ingest dies. The customers upsert is ON CONFLICT (customer_id), and the
-    table also carries a unique constraint on email. A reseed generates fresh
-    random emails over the same customer_id range, so updating the leftover
-    id 50 to an address the leftover id 59 already holds violates it:
+    Raw keeps rows the source no longer has. The customers upsert is
+    ON CONFLICT (customer_id), so a reseed updates the ids it regenerates
+    and leaves every other leftover row untouched. Email is unique at the
+    source and deliberately unconstrained in raw -- see raw_ddl() in
+    airflow/dags/pipeline_config.py -- so a regenerated id can take an
+    address some retained id still holds, and nothing refuses it. The
+    warehouse ends up holding a pair the source would have rejected. Only
+    the dbt source test on customers.email reports it, after the fact, as
+    a quality score rather than as a failure anyone is watching for.
 
-        UniqueViolation: duplicate key value violates unique constraint
-        "customers_source_email_key"
-
-    And even surviving that, every rung after the first would be measured
+    And even without that, every rung after the first would be measured
     over a mixture of itself and its predecessors -- exactly the
     plausible-looking wrong number this script exists to avoid producing.
 
