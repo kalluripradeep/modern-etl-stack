@@ -13,6 +13,7 @@ import {
   describeStores,
   contractByPhysicalTable,
 } from '@/lib/store-health';
+import type { StoreVerdict } from '@/lib/routing';
 import {
   recordAnswer,
   recordQuery,
@@ -165,10 +166,34 @@ async function executeTool(
   name: string,
   input: unknown,
   log: QueryRecord[],
+  verdicts: StoreVerdict[],
 ): Promise<string> {
   const sql = (input as { sql?: string })?.sql ?? '';
   const store = TOOL_STORES[name];
   const started = Date.now();
+
+  // `stale_excludes_store` says exclusion, not warning. Until this check
+  // existed the exclusion was a sentence in the system prompt: the store was
+  // left out of the usable list, and the tool that reads it stayed callable.
+  // A model that answered anyway got the stale rows, and the provenance
+  // recorded the question as answered -- which is the failure #188 and #225
+  // describe, with a measurement in front of it instead of an adjective.
+  //
+  // Returned to the model rather than thrown, so it can say what happened.
+  // Thrown, it reaches the model as a query error and invites a retry with
+  // different SQL, which would fail for the same reason.
+  const verdict = store ? verdicts.find((v) => v.store === store) : undefined;
+  if (verdict && !verdict.eligible) {
+    log.push({
+      store,
+      sql,
+      rows: null,
+      ms: 0,
+      error: `refused by policy: ${verdict.reason}`,
+    });
+    return `This store was not used. ${STORES[store]?.label ?? store} is ${verdict.reason}, `
+      + 'so the routing policy withheld it. Do not present its figures as current.';
+  }
 
   try {
     if (name === 'get_schema') return await getSchemaOverview();
@@ -299,7 +324,7 @@ ${describeStores(verdicts)}`;
             return {
               type: 'tool_result' as const,
               tool_use_id: tu.id,
-              content: await executeTool(tu.name, tu.input, queryLog),
+              content: await executeTool(tu.name, tu.input, queryLog, verdicts),
             };
           } catch (err) {
             return {
