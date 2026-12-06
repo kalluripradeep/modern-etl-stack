@@ -126,6 +126,8 @@ Prometheus scrapes Airflow (via statsd), Kafka consumer lag (kafka-exporter), Se
 
 `docs/BENCHMARKING.md` records what the platform was actually measured at, on the cluster rather than on a laptop, and which theories the measurements refuted.
 
+`docs/IMPROVEMENTS-2026-12.md` is a short account of eleven changes merged in late 2026 — a warehouse parallelising onto a single core, and four defects the governance layer only revealed when it was first run against a live stack. Both strands are the same story: code that passed its tests for months and was wrong the first time anyone read its output.
+
 | Service | Local URL |
 |---|---|
 | Grafana dashboards | <http://localhost:3000> |
