@@ -189,6 +189,49 @@ check(
     f"Airflow sends to {statsd_port}; exporter defaults to 9125 unless told otherwise",
 )
 
+# Row counts: the stores agreeing with each other is not the same as the
+# stores being right. #258 reported 26,872,844 rows against a source of
+# 29,994 -- the three stores within 163k of one another, so the only check
+# that existed stayed quiet while every figure described data from weeks ago.
+RAGHU = {"warehouse": 26_872_844, "lakehouse": 26_872_844, "mirror": 26_709_711}
+
+warn = bench.row_count_warning(29_994, RAGHU)
+check(
+    "stores far ahead of the source are called out",
+    any("earlier, larger seed" in line for line in warn),
+    "the run that prompted this printed nothing between the two row counts",
+)
+check(
+    "and the store-to-store check stays quiet, as it did then",
+    not any("not all caught up" in line for line in warn),
+    "those three counts are within 163k; this must not be what catches it",
+)
+check(
+    "re-running the DAGs is not offered as the remedy",
+    "will not" in " ".join(warn) and "remove them" in " ".join(warn),
+    "ingest upserts and never deletes, so another DAG run adds to the pile",
+)
+check(
+    "ordinary lag is not called a leftover",
+    bench.row_count_warning(30_000_000, RAGHU) == [],
+    "30M against 26.9M is a pipeline mid-run, not a stale destination",
+)
+check(
+    "a source far ahead of the stores is called out",
+    "have not caught up" in " ".join(bench.row_count_warning(60_000_000, RAGHU)),
+    "that is a partial load and the totals should not be quoted",
+)
+check(
+    "matched counts produce no warning at all",
+    bench.row_count_warning(26_800_000, RAGHU) == [],
+    "a healthy run must stay silent or the warning means nothing",
+)
+check(
+    "an unreachable set of stores does not warn",
+    bench.row_count_warning(29_994, {"warehouse": 0, "lakehouse": 0, "mirror": 0}) == [],
+    "zero rows everywhere is a failed probe, already reported per store",
+)
+
 print()
 if failures:
     print(f"{len(failures)} check(s) failed")
