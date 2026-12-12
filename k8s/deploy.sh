@@ -119,8 +119,36 @@ if [ -n "$COMPONENT" ]; then
   render_manifests
   info "Applying k8s/$COMPONENT to namespace $NAMESPACE..."
   kubectl apply -f "$TMP_K8S/$COMPONENT/"
-  ok "Applied k8s/$COMPONENT. Watch it settle with:"
-  echo "  kubectl -n $NAMESPACE rollout status statefulset,deployment -l app --timeout=180s"
+
+  # Wait for the roll, rather than printing a command and returning.
+  #
+  # `kubectl apply` returns once the API server has stored the spec, not once
+  # a pod is running it. #258 was diagnosed three times against a
+  # postgres-dest still serving the old configuration: the setting was
+  # applied, the benchmark ran seconds later, and the failure it was meant to
+  # fix came back byte-for-byte identical. Nothing was wrong except the
+  # order of events, and nothing said so.
+  #
+  # The full deploy has always waited. Only this path returned early -- and
+  # it is the path people are told to use, because `rollout restart` does not
+  # apply a manifest you have just pulled.
+  if ! applied=$(kubectl get -f "$TMP_K8S/$COMPONENT/" -n "$NAMESPACE" -o name 2>/dev/null); then
+    # Not the same as "nothing to wait for", and it must not read like it.
+    warn "Applied k8s/$COMPONENT, but could not list what that created, so
+          nothing was waited for. Check before relying on it:
+          kubectl -n $NAMESPACE rollout status statefulset,deployment --all"
+    exit 0
+  fi
+  workloads=$(printf '%s\n' "$applied" | grep -E '^(statefulset|deployment)' || true)
+  if [ -z "$workloads" ]; then
+    ok "Applied k8s/$COMPONENT. Nothing in it rolls, so there is nothing to wait for."
+    exit 0
+  fi
+  for workload in $workloads; do
+    info "Waiting for $workload to roll..."
+    kubectl -n "$NAMESPACE" rollout status "$workload" --timeout="${ROLLOUT_TIMEOUT:-300s}"
+  done
+  ok "Applied k8s/$COMPONENT; every workload in it is running the new spec."
   exit 0
 fi
 

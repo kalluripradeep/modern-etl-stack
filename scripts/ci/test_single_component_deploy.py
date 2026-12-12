@@ -111,6 +111,44 @@ def test_the_component_path_exits_before_the_full_deploy():
     )
 
 
+def test_the_component_path_waits_for_the_roll():
+    """`kubectl apply` returns before a pod is running the new spec.
+
+    The component path used to apply, print a rollout-status command as a
+    suggestion, and exit. #258 was then diagnosed three times against a
+    postgres-dest still serving the old configuration -- the fix applied, the
+    benchmark run seconds later, and the identical failure reported back.
+
+    This is the path people are told to use, precisely because
+    `kubectl rollout restart` does not apply a manifest they have just
+    pulled. Returning early from it is how a correct fix looks broken.
+    """
+    body = text()
+    branch = body.index('COMPONENT="${1:-}"')
+    # To the start of the full deploy, not to the first `exit 0`: the branch
+    # has more than one exit now, and the earliest is the nothing-to-wait-for
+    # case that returns before the wait it is sitting in front of.
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+    # Not just the string: the version this replaced *printed* a rollout
+    # command inside an `echo` and exited. Mentioning the wait is what it
+    # did wrong, so the assertion has to be that something runs it.
+    waits = [
+        line for line in section.splitlines()
+        if "rollout status" in line and not line.strip().startswith(("echo", "#"))
+    ]
+    assert waits, (
+        "the single-component path no longer runs `rollout status` -- it "
+        "returns once the API server has stored the spec, so whatever runs "
+        "next still meets the old pod. Printing the command as a suggestion "
+        "is what this replaced"
+    )
+    assert "kubectl get -f" in section, (
+        "the path no longer derives which workloads to wait for from the "
+        "manifests it applied. A hardcoded name waits for the wrong thing "
+        "the first time a component grows a second workload"
+    )
+
+
 def test_the_component_path_does_not_hardcode_a_storage_class():
     """It has to match what the cluster already uses, or the apply fails.
 
@@ -152,6 +190,7 @@ if __name__ == "__main__":
     test_every_rewrite_lives_inside_the_renderer()
     test_both_paths_call_the_renderer()
     test_the_component_path_exits_before_the_full_deploy()
+    test_the_component_path_waits_for_the_roll()
     test_the_component_path_does_not_hardcode_a_storage_class()
     test_the_ladder_says_how_to_fix_a_stalled_mirror()
     print("single component deploy: all cases pass")

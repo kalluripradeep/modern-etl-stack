@@ -328,6 +328,52 @@ def bench_queries():
     return results
 
 
+def row_count_warning(source_rows, counts):
+    """What to say when the row counts do not line up. Pure, so it is tested.
+
+    Two different disagreements, and the second used to be invisible.
+
+    The stores can disagree with each other, which means one pipeline is
+    behind. They can also agree with each other perfectly and all be wrong
+    together: ingest upserts and never deletes, so reseeding the source
+    smaller leaves every destination holding its own high-water mark. A run
+    in #258 reported 26,872,844 rows against a source of 29,994 -- the three
+    stores within 163k of each other, so the store-to-store check stayed
+    quiet, and the source count printed two lines below with nothing
+    connecting them.
+
+    Returns the lines to print, empty when everything agrees.
+    """
+    spread = [n for n in counts.values() if n]
+    if not spread:
+        return []
+    lines = []
+
+    if max(spread) > 2 * min(spread):
+        lines += [
+            "  The pipelines hold materially different row counts, so they are",
+            "  not all caught up. Per-row figures remain valid -- each is",
+            "  divided by its own rows -- but the totals are not comparable",
+            "  until the DAGs have run against the same source.",
+        ]
+
+    held = max(spread)
+    if source_rows and held > 2 * source_rows:
+        lines += [
+            f"  WARNING: the stores hold up to {held:,} rows against the source's",
+            f"  {source_rows:,}. Ingest upserts and never deletes, so rows from an",
+            "  earlier, larger seed are still there. Re-running the DAGs will not",
+            "  remove them -- these figures describe that old data, not the source.",
+        ]
+    elif source_rows and source_rows > 2 * held:
+        lines += [
+            f"  WARNING: the source holds {source_rows:,} rows and the stores at",
+            f"  most {held:,}. The pipelines have not caught up, so these figures",
+            "  describe a partial load.",
+        ]
+    return lines
+
+
 # ── B3: storage ──────────────────────────────────────────────────────────────
 def bench_storage(source_rows):
     step("B3 — Storage: bytes on disk per pipeline")
@@ -423,12 +469,8 @@ def bench_storage(source_rows):
 
     print()
     print(f"  Source holds {source_rows:,} rows (orders + order_items).")
-    spread = [n for n in counts.values() if n]
-    if spread and max(spread) > 2 * min(spread):
-        print("  The pipelines hold materially different row counts, so they are")
-        print("  not all caught up. Per-row figures remain valid -- each is")
-        print("  divided by its own rows -- but the totals are not comparable")
-        print("  until the DAGs have run against the same source.")
+    for line in row_count_warning(source_rows, counts):
+        print(line)
     if snaps is not None:
         print(f"  Iceberg snapshots retained across the four tables: {snaps}")
         print("  Re-run after the maintenance DAG to see what expire_snapshots reclaims.")
