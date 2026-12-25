@@ -188,6 +188,41 @@ def test_the_component_path_waits_for_the_roll():
     )
 
 
+def test_shared_config_is_applied_but_shared_secrets_are_not():
+    """The component path has to refresh shared config and must not touch
+    shared secrets.
+
+    k8s/02-configmaps.yaml holds prometheus-config and etl-env, which several
+    components mount. The full deploy applies it once at the start, so a
+    component redeploy picked up edits to its own manifests and silently
+    ignored edits to these -- `deploy.sh monitoring` against a cluster without
+    it leaves prometheus in ContainerCreating on a missing ConfigMap.
+
+    k8s/01-secrets.yaml is the opposite case: it is a template of
+    placeholders. A cluster running generated secrets would have them
+    overwritten by a redeploy of any component, which is a worse bug than the
+    one being fixed.
+    """
+    body = text()
+    branch = body.index('COMPONENT="${1:-}"')
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+
+    assert "02-configmaps.yaml" in section, (
+        "the component path never applies the shared ConfigMaps, so changes "
+        "to prometheus-config or etl-env need a full deploy and nothing says so"
+    )
+    # Not the bare string: the comment above the apply names the file in
+    # order to say it is excluded. Only a line that runs something counts.
+    applies_secrets = [
+        line for line in section.splitlines()
+        if "01-secrets.yaml" in line and not line.strip().startswith("#")
+    ]
+    assert not applies_secrets, (
+        "the component path applies the secrets template -- redeploying any "
+        f"component would overwrite generated credentials with placeholders: {applies_secrets}"
+    )
+
+
 def test_operator_managed_resources_are_waited_on():
     """A Kafka CR rolls; it is just not a StatefulSet.
 
@@ -261,6 +296,7 @@ if __name__ == "__main__":
     test_the_component_path_exits_before_the_full_deploy()
     test_helm_only_components_are_refused_by_detection()
     test_the_component_path_waits_for_the_roll()
+    test_shared_config_is_applied_but_shared_secrets_are_not()
     test_operator_managed_resources_are_waited_on()
     test_the_component_path_does_not_hardcode_a_storage_class()
     test_the_ladder_says_how_to_fix_a_stalled_mirror()

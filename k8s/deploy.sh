@@ -174,6 +174,16 @@ if [ -n "$COMPONENT" ]; then
   esac
 
   render_manifests
+  # The shared ConfigMaps every component mounts from. They are committed
+  # manifests, not generated, and the full deploy applies them once at the
+  # start -- so a component redeploy picked up changes to its own files and
+  # silently ignored changes to these. Applying is idempotent.
+  #
+  # 01-secrets.yaml is deliberately NOT applied: it is a template of
+  # placeholders, and a cluster running generated secrets would have them
+  # overwritten by a redeploy of any component.
+  kubectl apply -f "$TMP_K8S/02-configmaps.yaml"
+
   # Whatever this component mounts but does not carry (see component_prereqs).
   component_prereqs "$COMPONENT"
 
