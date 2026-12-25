@@ -10,6 +10,7 @@ Runs offline. Nothing here connects to a pipeline.
 """
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -230,6 +231,40 @@ check(
     "an unreachable set of stores does not warn",
     bench.row_count_warning(29_994, {"warehouse": 0, "lakehouse": 0, "mirror": 0}) == [],
     "zero rows everywhere is a failed probe, already reported per store",
+)
+
+# The clear-destinations hint. `docker compose down -v` is not wrong on
+# Docker; it is wrong when it is the only thing printed, because on a cluster
+# it exits 0 having done nothing and the reseed that follows mixes datasets.
+os.environ["TARGET"] = "k8s"
+k8s_hint = " ".join(bench.clear_destinations_hint())
+os.environ["TARGET"] = ""
+docker_hint = " ".join(bench.clear_destinations_hint())
+
+check(
+    "a cluster is not told to run docker compose",
+    "docker compose" not in k8s_hint,
+    "it exits 0 having done nothing, and the reseed then mixes two datasets",
+)
+check(
+    "the cluster hint names the volumes that actually hold the data",
+    "delete pvc" in k8s_hint and "postgres-dest-data-postgres-dest-0" in k8s_hint,
+    "deleting the statefulset leaves the PVC, which is why a redeploy returns the same rows",
+)
+check(
+    "the cluster hint clears all three stores together",
+    all(t in k8s_hint for t in ("postgres-dest", "clickhouse", "seaweedfs")),
+    "the Iceberg catalog lives in postgres-dest, so a partial wipe strands one half",
+)
+check(
+    "docker still gets the docker answer",
+    "docker compose" in docker_hint and "kubectl" not in docker_hint,
+    "branching the message must not break the stack it already worked for",
+)
+check(
+    "the procedure the hint points at exists",
+    "Starting over" in (ROOT / "DEPLOY_GUIDE.md").read_text(encoding="utf-8"),
+    "a message citing a section nobody wrote is worse than no message",
 )
 
 print()

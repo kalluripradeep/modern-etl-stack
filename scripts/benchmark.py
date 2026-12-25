@@ -496,6 +496,29 @@ def count_source_rows():
 
 
 # ── B4: scale ────────────────────────────────────────────────────────────────
+def clear_destinations_hint():
+    """How to empty the destinations, for whichever stack is in front of us.
+
+    Split out and pure so it is tested: the Docker line used to be printed to
+    everyone, and `docker compose down -v` silently does nothing on a cluster.
+    The operator reads a command, runs it, sees no error, and reseeds on top
+    of the rows it was supposed to have removed.
+    """
+    if os.environ.get("TARGET", "") != "k8s":
+        return ["    docker compose down -v && docker compose up -d"]
+    return [
+        "    kubectl -n etl delete sts postgres-dest clickhouse seaweedfs",
+        "    kubectl -n etl delete pvc postgres-dest-data-postgres-dest-0 \\",
+        "      clickhouse-data-clickhouse-0 seaweedfs-data-seaweedfs-0",
+        "    bash k8s/deploy.sh",
+        "",
+        "  All three together: the Iceberg catalog lives in postgres-dest, so",
+        "  clearing only SeaweedFS leaves a catalog pointing at files that are",
+        "  gone. Restart the Debezium task afterwards or the mirror stays empty",
+        "  -- see 'Starting over' in DEPLOY_GUIDE.md.",
+    ]
+
+
 def assert_destination_empty(force=False):
     """Refuse to reseed on top of a rung that is still in the warehouse.
 
@@ -531,7 +554,8 @@ def assert_destination_empty(force=False):
         print("  would otherwise mix this rung with the last one.")
         print()
         print("  Clear the destinations first, then re-run:")
-        print("    docker compose down -v && bash k8s/deploy.sh   # or your deploy")
+        for line in clear_destinations_hint():
+            print(line)
         print()
         print("  --force reseeds anyway, for a source-only measurement.")
         raise BenchmarkError("destination not empty; refusing to mix scale rungs")
