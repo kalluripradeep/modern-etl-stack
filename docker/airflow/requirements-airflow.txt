@@ -6,7 +6,12 @@
 # fix version for it because the advisory declares last_affected 3.3.1 rather
 # than a fixed release; the text is explicit that only 3.3.0 and 3.3.1 are
 # affected, so 3.3.2 is outside the range for all three.
-apache-airflow==3.3.2
+# Bumped for CVE-2026-107474 (fix 3.4.0) and CVE-2026-101030 (fix 3.4.1),
+# both reported by pip-audit against apache-airflow-core 3.3.2, the core
+# package apache-airflow pulls in. 3.4.1 clears both. These were published
+# after this file last passed audit on 12 Dec, which is why a branch that
+# touches no dependency started failing.
+apache-airflow==3.4.1
 # Not a direct dependency -- dbt-core pulls it in for SQL parsing. See the
 # matching comment in requirements.txt for why this is floored explicitly
 # rather than left to the resolver.
