@@ -30,6 +30,49 @@ ok()    { echo -e "${GREEN}[OK]${NC}    $*"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC}  $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
 
+# ─── Generated resources ──────────────────────────────────────────────────────
+# Resources that are generated at deploy time rather than checked in as
+# manifests. The full deploy creates these inline just before applying the
+# component that mounts them; `deploy.sh <component>` applies the directory and
+# nothing else, so without this it hands the cluster a StatefulSet whose
+# ConfigMaps do not exist and the pod sits in CreateContainerConfigError.
+clickhouse_configmaps() {
+  # Reuse the compose init SQL, rewriting the broker address for in-cluster DNS
+  local ch_init_dir
+  ch_init_dir=$(mktemp -d)
+  sed 's|kafka:9092|etl-kafka-kafka-bootstrap.etl.svc.cluster.local:9092|g' \
+    "$REPO_ROOT/docker/clickhouse/initdb/01_mirror_schema.sql" > "$ch_init_dir/01_mirror_schema.sql"
+  kubectl create configmap clickhouse-init -n $NAMESPACE \
+    --from-file="$ch_init_dir" --dry-run=client -o yaml | kubectl apply -f -
+  # Server settings, notably auto_offset_reset=earliest so consumers read topics
+  # from the beginning rather than skipping everything produced before they
+  # attached. Same file compose mounts, so both environments behave identically.
+  kubectl create configmap clickhouse-config -n $NAMESPACE \
+    --from-file="$REPO_ROOT/docker/clickhouse/config.d" --dry-run=client -o yaml | kubectl apply -f -
+  # Lets chuser manage SQL grants, which is how the column grants generated
+  # into 01_mirror_schema.sql reach the mirror (#231 phase 4). An XML-defined
+  # user cannot be given column-level grants, so without this the mirror
+  # cannot withhold a classified column at all.
+  kubectl create configmap clickhouse-users -n $NAMESPACE \
+    --from-file="$REPO_ROOT/docker/clickhouse/users.d" --dry-run=client -o yaml | kubectl apply -f -
+}
+
+grafana_dashboards() {
+  # Provision the same Grafana dashboards compose uses (Data Platform Health
+  # and Governance and Trust).
+  kubectl create configmap grafana-dashboards -n $NAMESPACE \
+    --from-file="$REPO_ROOT/monitoring/grafana/dashboards/data_platform.json" \
+    --from-file="$REPO_ROOT/monitoring/grafana/dashboards/governance.json" \
+    --dry-run=client -o yaml | kubectl apply -f -
+}
+
+component_prereqs() {
+  case "$1" in
+    clickhouse) clickhouse_configmaps ;;
+    monitoring) grafana_dashboards ;;
+  esac
+}
+
 # ─── Rendering the manifests ──────────────────────────────────────────────────
 # The committed manifests are templates, not the thing that gets applied: this
 # rewrites storageClassName, the registry, and the Airflow secret key into a
@@ -92,6 +135,17 @@ if [ -n "$COMPONENT" ]; then
           try one of: $(cd "$REPO_ROOT/k8s" && ls -d */ | tr -d / | tr '
 ' ' ')"
 
+  # Helm owns this one; the directory holds values, not manifests. Applying it
+  # fails with "apiVersion not set, kind not set", which reads as a broken
+  # manifest rather than the wrong tool for the job.
+  if [ "$COMPONENT" = "airflow" ]; then
+    error "k8s/airflow is a Helm values file, not manifests, so it cannot be applied.
+          Re-run the full deploy to pick up changes to it:
+            REGISTRY=\$REGISTRY bash k8s/deploy.sh
+          Or upgrade the release in place:
+            helm upgrade airflow apache-airflow/airflow -n $NAMESPACE -f k8s/airflow/helm-values.yaml"
+  fi
+
   # The class has to match what the cluster already uses, or the apply fails
   # the same way for the same reason. Prefer what is live over re-detecting:
   # the operator may have typed a class the default-detection would not pick.
@@ -117,6 +171,9 @@ if [ -n "$COMPONENT" ]; then
   esac
 
   render_manifests
+  # Whatever this component mounts but does not carry (see component_prereqs).
+  component_prereqs "$COMPONENT"
+
   info "Applying k8s/$COMPONENT to namespace $NAMESPACE..."
   kubectl apply -f "$TMP_K8S/$COMPONENT/"
 
@@ -399,23 +456,7 @@ kubectl rollout status statefulset/kafka-connect -n $NAMESPACE --timeout=300s
 ok "Kafka Connect is ready"
 
 info "Deploying ClickHouse columnar mirror..."
-# Reuse the compose init SQL, rewriting the broker address for in-cluster DNS
-CH_INIT_DIR=$(mktemp -d)
-sed 's|kafka:9092|etl-kafka-kafka-bootstrap.etl.svc.cluster.local:9092|g' \
-  "$REPO_ROOT/docker/clickhouse/initdb/01_mirror_schema.sql" > "$CH_INIT_DIR/01_mirror_schema.sql"
-kubectl create configmap clickhouse-init -n $NAMESPACE \
-  --from-file="$CH_INIT_DIR" --dry-run=client -o yaml | kubectl apply -f -
-# Server settings, notably auto_offset_reset=earliest so consumers read topics
-# from the beginning rather than skipping everything produced before they
-# attached. Same file compose mounts, so both environments behave identically.
-kubectl create configmap clickhouse-config -n $NAMESPACE \
-  --from-file="$REPO_ROOT/docker/clickhouse/config.d" --dry-run=client -o yaml | kubectl apply -f -
-# Lets chuser manage SQL grants, which is how the column grants generated
-# into 01_mirror_schema.sql reach the mirror (#231 phase 4). An XML-defined
-# user cannot be given column-level grants, so without this the mirror
-# cannot withhold a classified column at all.
-kubectl create configmap clickhouse-users -n $NAMESPACE \
-  --from-file="$REPO_ROOT/docker/clickhouse/users.d" --dry-run=client -o yaml | kubectl apply -f -
+clickhouse_configmaps
 kubectl apply -f "$TMP_K8S/clickhouse/"
 kubectl rollout status statefulset/clickhouse -n $NAMESPACE --timeout=300s
 
@@ -543,12 +584,7 @@ ok "Trino is ready (coordinator + workers; scale with server.workers in k8s/trin
 # ─── Step 8: Monitoring ───────────────────────────────────────────────────────
 echo ""
 info "Deploying Prometheus and Grafana..."
-# Provision the same Grafana dashboards compose uses (Data Platform Health
-# and Governance and Trust).
-kubectl create configmap grafana-dashboards -n $NAMESPACE \
-  --from-file="$REPO_ROOT/monitoring/grafana/dashboards/data_platform.json" \
-  --from-file="$REPO_ROOT/monitoring/grafana/dashboards/governance.json" \
-  --dry-run=client -o yaml | kubectl apply -f -
+grafana_dashboards
 kubectl apply -f "$TMP_K8S/monitoring/"
 kubectl rollout status deployment/prometheus -n $NAMESPACE --timeout=300s
 kubectl rollout status deployment/grafana    -n $NAMESPACE --timeout=300s

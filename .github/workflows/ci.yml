@@ -210,6 +210,13 @@ jobs:
         # build if a rewrite appears outside it (#188).
         run: python scripts/ci/test_single_component_deploy.py
 
+      - name: Airflow version consistency
+        # pip, the Dockerfile, compose and the Helm values all have a say in
+        # which Airflow runs. They drifted: a CVE bump landed in requirements
+        # while compose's airflow-init -- the service that runs db migrate --
+        # still booted a stock 3.3.0 image. pip-audit passes either way.
+        run: python scripts/ci/test_airflow_version_consistency.py
+
   type-check:
     runs-on: ubuntu-latest
     steps:

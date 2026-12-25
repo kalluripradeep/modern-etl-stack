@@ -104,7 +104,12 @@ def test_the_component_path_exits_before_the_full_deploy():
     """Otherwise `deploy.sh postgres-source` redeploys the whole stack."""
     body = text()
     branch = body.index('COMPONENT="${1:-}"')
-    assert "exit 0" in body[branch:branch + 3000], (
+    # The branch itself, not a fixed number of characters from its start: the
+    # window was 3000 and adding a guard to the top of the branch pushed the
+    # exit past it, failing a test about control flow for a reason that had
+    # nothing to do with control flow.
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+    assert "exit 0" in section, (
         "the single-component branch does not exit, so it would fall through "
         "into the full deploy -- prompting for a registry and reapplying "
         "every component the caller did not ask for"

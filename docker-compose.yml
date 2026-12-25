@@ -440,7 +440,14 @@ services:
 
   # Airflow Init
   airflow-init:
-    image: apache/airflow:3.3.0-python3.11
+    # The image that runs `db migrate` has to be the one the other services
+    # then run against. This was the stock apache/airflow image on a tag of its
+    # own, so it migrated the metadata database as 3.3.0 while every service
+    # waiting on it (they all build from this Dockerfile) came up on whatever
+    # requirements-airflow.txt pins -- 3.4.1 since the CVE bump.
+    build:
+      context: .
+      dockerfile: docker/airflow/Dockerfile
     container_name: airflow-init
     depends_on:
       airflow-db:
