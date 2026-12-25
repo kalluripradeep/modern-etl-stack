@@ -37,13 +37,18 @@ error() { echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
 # nothing else, so without this it hands the cluster a StatefulSet whose
 # ConfigMaps do not exist and the pod sits in CreateContainerConfigError.
 clickhouse_configmaps() {
-  # Reuse the compose init SQL, rewriting the broker address for in-cluster DNS
-  local ch_init_dir
-  ch_init_dir=$(mktemp -d)
+  # Reuse the compose init SQL, rewriting the broker address for in-cluster DNS.
+  #
+  # CH_INIT_DIR is deliberately not local: the full deploy applies this same
+  # rewritten file to the running server further down ("Applying the mirror
+  # schema"). Scoping it to this function empties it there, the redirect
+  # becomes < /01_mirror_schema.sql, and the step fails into its own warn --
+  # so the mirror comes up with no tables and the deploy carries on.
+  CH_INIT_DIR=$(mktemp -d)
   sed 's|kafka:9092|etl-kafka-kafka-bootstrap.etl.svc.cluster.local:9092|g' \
-    "$REPO_ROOT/docker/clickhouse/initdb/01_mirror_schema.sql" > "$ch_init_dir/01_mirror_schema.sql"
+    "$REPO_ROOT/docker/clickhouse/initdb/01_mirror_schema.sql" > "$CH_INIT_DIR/01_mirror_schema.sql"
   kubectl create configmap clickhouse-init -n $NAMESPACE \
-    --from-file="$ch_init_dir" --dry-run=client -o yaml | kubectl apply -f -
+    --from-file="$CH_INIT_DIR" --dry-run=client -o yaml | kubectl apply -f -
   # Server settings, notably auto_offset_reset=earliest so consumers read topics
   # from the beginning rather than skipping everything produced before they
   # attached. Same file compose mounts, so both environments behave identically.

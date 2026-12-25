@@ -188,6 +188,40 @@ def test_the_component_path_waits_for_the_roll():
     )
 
 
+def test_the_mirror_schema_dir_survives_the_function_that_builds_it():
+    """CH_INIT_DIR is written in one place and read in another.
+
+    clickhouse_configmaps() rewrites the compose init SQL into a temp dir for
+    the ConfigMap. The full deploy then applies that same rewritten file to the
+    running server, hundreds of lines later, via `< "$CH_INIT_DIR/..."`.
+
+    Declaring it `local` -- the obvious tidy-up when that code moved into a
+    function -- empties it at the read site. The redirect becomes
+    `< /01_mirror_schema.sql`, the step fails into its own `warn`, and the
+    deploy continues with a mirror that has no tables.
+    """
+    body = text()
+    assert "CH_INIT_DIR" in body, "the mirror schema step no longer names a directory"
+
+    # Every line that mentions it, so a local declaration cannot hide in one.
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        assert not (stripped.startswith("local ") and "CH_INIT_DIR" in stripped.upper()), (
+            "CH_INIT_DIR is declared local, so the full deploy's mirror-schema "
+            "step reads an empty path and only warns"
+        )
+
+    # And it must still be read somewhere outside the function that sets it.
+    fn_start = body.index("clickhouse_configmaps() {")
+    fn_end = body.index("\n}", fn_start)
+    assert "CH_INIT_DIR" in body[fn_end:], (
+        "nothing outside clickhouse_configmaps reads CH_INIT_DIR -- if the "
+        "mirror schema step stopped using it, this guard is stale"
+    )
+
+
 def test_shared_config_is_applied_but_shared_secrets_are_not():
     """The component path has to refresh shared config and must not touch
     shared secrets.
@@ -296,6 +330,7 @@ if __name__ == "__main__":
     test_the_component_path_exits_before_the_full_deploy()
     test_helm_only_components_are_refused_by_detection()
     test_the_component_path_waits_for_the_roll()
+    test_the_mirror_schema_dir_survives_the_function_that_builds_it()
     test_shared_config_is_applied_but_shared_secrets_are_not()
     test_operator_managed_resources_are_waited_on()
     test_the_component_path_does_not_hardcode_a_storage_class()
