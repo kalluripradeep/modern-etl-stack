@@ -188,6 +188,36 @@ def test_the_component_path_waits_for_the_roll():
     )
 
 
+def test_operator_managed_resources_are_waited_on():
+    """A Kafka CR rolls; it is just not a StatefulSet.
+
+    The wait added after #258 matched `statefulset|deployment`, so k8s/kafka
+    matched nothing and the path printed "Nothing in it rolls, so there is
+    nothing to wait for" -- a sentence asserting the opposite of what Strimzi
+    was about to do. A config change rolls every broker, and the caller was
+    told to carry on. Measured: 2s before, 36s after.
+    """
+    body = text()
+    branch = body.index('COMPONENT="${1:-}"')
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+
+    assert "--for=condition=Ready" in section, (
+        "the component path waits only on rollout status, so a component whose "
+        "pods come from an operator reconciling a custom resource is not "
+        "waited for at all"
+    )
+    assert "strimzi" in section, (
+        "k8s/kafka holds a Kafka CR; nothing else in the component path knows "
+        "how to wait for it"
+    )
+    # The old message was wrong, not merely thin: it asserted inertness.
+    assert "Nothing in it rolls" not in section, (
+        "that message claims the component does not roll. Where the script "
+        "cannot tell, it should say it did not wait -- not that there was "
+        "nothing to wait for"
+    )
+
+
 def test_the_component_path_does_not_hardcode_a_storage_class():
     """It has to match what the cluster already uses, or the apply fails.
 
@@ -231,6 +261,7 @@ if __name__ == "__main__":
     test_the_component_path_exits_before_the_full_deploy()
     test_helm_only_components_are_refused_by_detection()
     test_the_component_path_waits_for_the_roll()
+    test_operator_managed_resources_are_waited_on()
     test_the_component_path_does_not_hardcode_a_storage_class()
     test_the_ladder_says_how_to_fix_a_stalled_mirror()
     print("single component deploy: all cases pass")

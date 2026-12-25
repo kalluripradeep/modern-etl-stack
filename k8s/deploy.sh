@@ -200,15 +200,32 @@ if [ -n "$COMPONENT" ]; then
     exit 0
   fi
   workloads=$(printf '%s\n' "$applied" | grep -E '^(statefulset|deployment)' || true)
-  if [ -z "$workloads" ]; then
-    ok "Applied k8s/$COMPONENT. Nothing in it rolls, so there is nothing to wait for."
+  # Custom resources an operator reconciles into pods. `rollout status` does
+  # not understand them and they are not statefulsets, so k8s/kafka matched
+  # nothing and the component path reported "nothing in it rolls" -- which is
+  # not true: Strimzi rolls the whole cluster for a config change, and the
+  # caller was told there was nothing to wait for. Same failure as #258, with
+  # a sentence asserting the opposite.
+  readyables=$(printf '%s\n' "$applied" | grep -E '^kafka\.kafka\.strimzi\.io/' || true)
+
+  if [ -z "$workloads" ] && [ -z "$readyables" ]; then
+    # Say which, rather than implying the component is inert: it may simply
+    # hold kinds this script does not know how to wait on.
+    ok "Applied k8s/$COMPONENT. Nothing in it reports readiness, so nothing was
+          waited for. What it applied:
+$(printf '%s\n' "$applied" | sed 's/^/            /')"
     exit 0
   fi
+
   for workload in $workloads; do
     info "Waiting for $workload to roll..."
     kubectl -n "$NAMESPACE" rollout status "$workload" --timeout="${ROLLOUT_TIMEOUT:-300s}"
   done
-  ok "Applied k8s/$COMPONENT; every workload in it is running the new spec."
+  for cr in $readyables; do
+    info "Waiting for $cr to be ready..."
+    kubectl -n "$NAMESPACE" wait "$cr" --for=condition=Ready --timeout="${ROLLOUT_TIMEOUT:-300s}"
+  done
+  ok "Applied k8s/$COMPONENT; everything in it that reports readiness is ready."
   exit 0
 fi
 
