@@ -895,6 +895,50 @@ still missing your change. It looks like the change did not work rather than
 like it was never applied. The pulled file reaches the cluster through
 `deploy.sh` or not at all.
 
+### Starting over: clearing the destinations
+
+`benchmark.py --scale` refuses to reseed while the warehouse still holds rows,
+because ingest is upsert-only. There is no `DELETE` against `raw.*` anywhere in
+the DAG, so a smaller reseed leaves every destination holding its high-water
+mark from the largest run it has ever seen. A cluster reported 26,872,844 rows
+against a source of 29,994 and the per-row storage figures looked perfectly
+reasonable throughout (#258).
+
+Re-running the DAGs does not fix it. They only add and update.
+
+**The three destinations have to be cleared together.** The Iceberg catalog is
+the JDBC catalog and its backing store is `postgres-dest`, so wiping SeaweedFS
+alone leaves a catalog whose metadata points at data files that no longer
+exist — and wiping `postgres-dest` alone leaves data files no catalog knows
+about.
+
+```bash
+kubectl -n etl delete sts postgres-dest clickhouse seaweedfs
+```
+
+```bash
+kubectl -n etl delete pvc postgres-dest-data-postgres-dest-0 clickhouse-data-clickhouse-0 seaweedfs-data-seaweedfs-0
+```
+
+```bash
+bash k8s/deploy.sh
+```
+
+Deleting the StatefulSet does not delete its PVC — that is the point of a
+`volumeClaimTemplate`, and it is why a redeploy on its own gives you the same
+data back. The claim names follow `<template>-<statefulset>-0`.
+
+Then restart the Debezium task, or Pipe 3 stays empty: its snapshot already
+ran, and the offset in Kafka says there is nothing to do.
+
+```bash
+kubectl exec -n etl kafka-connect-0 -- curl -s -X POST localhost:8083/connectors/orders-cdc-connector/tasks/0/restart
+```
+
+On Docker Compose the whole of the above is `docker compose down -v`, which is
+why the message in `benchmark.py` used to say only that. It does nothing on a
+cluster: no error, no effect, and the reseed that follows mixes two datasets.
+
 ### Restarting postgres-dest makes the next lakehouse query fail
 
 ```text
