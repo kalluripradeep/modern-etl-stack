@@ -135,15 +135,18 @@ if [ -n "$COMPONENT" ]; then
           try one of: $(cd "$REPO_ROOT/k8s" && ls -d */ | tr -d / | tr '
 ' ' ')"
 
-  # Helm owns this one; the directory holds values, not manifests. Applying it
-  # fails with "apiVersion not set, kind not set", which reads as a broken
-  # manifest rather than the wrong tool for the job.
-  if [ "$COMPONENT" = "airflow" ]; then
-    error "k8s/airflow is a Helm values file, not manifests, so it cannot be applied.
-          Re-run the full deploy to pick up changes to it:
+  # Some components are Helm releases, and their directory holds values rather
+  # than manifests. Applying one fails with "apiVersion not set, kind not set",
+  # which reads as a broken manifest rather than the wrong tool for the job.
+  #
+  # Detected rather than listed by name: airflow and trino are both like this
+  # today, and a hardcoded name only ever covers the one somebody hit.
+  if ! grep -q "^kind:" "$REPO_ROOT/k8s/$COMPONENT"/*.yaml 2>/dev/null; then
+    error "k8s/$COMPONENT holds Helm values, not manifests, so it cannot be applied.
+          Re-run the full deploy to pick it up:
             REGISTRY=\$REGISTRY bash k8s/deploy.sh
-          Or upgrade the release in place:
-            helm upgrade airflow apache-airflow/airflow -n $NAMESPACE -f k8s/airflow/helm-values.yaml"
+          Or upgrade just that release -- see its 'helm upgrade --install' line
+          in this script."
   fi
 
   # The class has to match what the cluster already uses, or the apply fails

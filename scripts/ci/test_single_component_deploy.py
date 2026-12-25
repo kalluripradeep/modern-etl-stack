@@ -116,6 +116,40 @@ def test_the_component_path_exits_before_the_full_deploy():
     )
 
 
+def test_helm_only_components_are_refused_by_detection():
+    """k8s/<c> holding values rather than manifests must be caught for every
+    such component, not the one somebody happened to hit.
+
+    airflow and trino are both Helm releases. A guard naming airflow left
+    `deploy.sh trino` failing with "apiVersion not set, kind not set" -- a
+    corrupt-manifest error for using the wrong tool.
+    """
+    body = text()
+    branch = body.index('COMPONENT="${1:-}"')
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+
+    helm_only = sorted(
+        d.name for d in (ROOT / "k8s").iterdir()
+        if d.is_dir() and not any(
+            "\nkind:" in f.read_text(encoding="utf-8").replace("\r\n", "\n")
+            or f.read_text(encoding="utf-8").startswith("kind:")
+            for f in d.glob("*.yaml")
+        )
+    )
+    assert helm_only, "expected at least one Helm-values component (airflow, trino)"
+
+    # The check has to derive the answer from the directory, not list names.
+    assert 'grep -q "^kind:"' in section, (
+        f"the component path must detect manifest-less directories; "
+        f"{helm_only} are Helm-only today and a named list goes stale"
+    )
+    for name in helm_only:
+        assert f'"$COMPONENT" = "{name}"' not in section, (
+            f"{name} is special-cased by name -- the next Helm component added "
+            f"will not be covered"
+        )
+
+
 def test_the_component_path_waits_for_the_roll():
     """`kubectl apply` returns before a pod is running the new spec.
 
@@ -195,6 +229,7 @@ if __name__ == "__main__":
     test_every_rewrite_lives_inside_the_renderer()
     test_both_paths_call_the_renderer()
     test_the_component_path_exits_before_the_full_deploy()
+    test_helm_only_components_are_refused_by_detection()
     test_the_component_path_waits_for_the_roll()
     test_the_component_path_does_not_hardcode_a_storage_class()
     test_the_ladder_says_how_to_fix_a_stalled_mirror()
