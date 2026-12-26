@@ -291,8 +291,13 @@ else
   info "Building Data Dashboard image: $DASHBOARD_IMAGE"
   docker build -t "$DASHBOARD_IMAGE" -f "$REPO_ROOT/ui/Dockerfile" "$REPO_ROOT/ui"
   info "Pushing $DASHBOARD_IMAGE..."
-  docker push "$DASHBOARD_IMAGE" || warn "Push failed for dashboard"
-  ok "Image pushed: $DASHBOARD_IMAGE"
+  if docker push "$DASHBOARD_IMAGE"; then
+    ok "Image pushed: $DASHBOARD_IMAGE"
+  else
+    warn "Push failed for $DASHBOARD_IMAGE. Deploying anyway, but the dashboard
+          pod cannot pull an image that is not in the registry, so it will sit
+          in ImagePullBackOff until the push succeeds."
+  fi
 
   # Reclaim what this build just orphaned.
   #
@@ -657,8 +662,13 @@ helm upgrade --install airflow apache-airflow/airflow \
   --timeout 10m
 
 info "Waiting for Airflow API Server to be ready (this may take a few minutes)..."
-kubectl rollout status deployment/airflow-api-server -n $NAMESPACE --timeout=600s || warn "Airflow API Server took too long, but may still be starting."
-ok "Airflow is ready"
+if kubectl rollout status deployment/airflow-api-server -n $NAMESPACE --timeout=600s; then
+  ok "Airflow is ready"
+else
+  warn "Airflow API Server is NOT ready. The rest of the deploy continued, but
+        Airflow cannot serve its UI or trigger a DAG until this resolves. Why:
+          kubectl -n $NAMESPACE describe pod -l component=api-server"
+fi
 
 # ─── Step 10: Seed sample data ────────────────────────────────────────────────
 echo ""

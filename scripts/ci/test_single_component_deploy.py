@@ -222,6 +222,32 @@ def test_the_mirror_schema_dir_survives_the_function_that_builds_it():
     )
 
 
+def test_no_step_warns_about_failing_and_then_claims_it_worked():
+    """`cmd || warn ...` followed by an unconditional `ok ...` is a lie.
+
+    Two of these shipped. The Airflow step ran `rollout status || warn "took
+    too long"` and then said `ok "Airflow is ready"` on the next line, so a
+    deploy whose API server never scheduled still printed "Airflow is ready".
+    The dashboard push did the same: `|| warn "Push failed"` then
+    `ok "Image pushed: ..."`.
+
+    Both read as success in the scrollback, which is the whole failure mode
+    this script keeps hitting. A step that tolerates failure has to put its
+    `ok` inside the success branch.
+    """
+    lines = text().splitlines()
+    for i, line in enumerate(lines[:-1]):
+        stripped = line.strip()
+        if stripped.startswith("#") or "|| warn" not in stripped:
+            continue
+        nxt = lines[i + 1].strip()
+        assert not nxt.startswith("ok "), (
+            f"line {i + 1} warns on failure, then line {i + 2} claims success "
+            f"regardless:\n    {stripped}\n    {nxt}\n"
+            "Put the ok in an if/then so it only prints when the step worked."
+        )
+
+
 def test_shared_config_is_applied_but_shared_secrets_are_not():
     """The component path has to refresh shared config and must not touch
     shared secrets.
@@ -331,6 +357,7 @@ if __name__ == "__main__":
     test_helm_only_components_are_refused_by_detection()
     test_the_component_path_waits_for_the_roll()
     test_the_mirror_schema_dir_survives_the_function_that_builds_it()
+    test_no_step_warns_about_failing_and_then_claims_it_worked()
     test_shared_config_is_applied_but_shared_secrets_are_not()
     test_operator_managed_resources_are_waited_on()
     test_the_component_path_does_not_hardcode_a_storage_class()
