@@ -104,11 +104,50 @@ def test_the_component_path_exits_before_the_full_deploy():
     """Otherwise `deploy.sh postgres-source` redeploys the whole stack."""
     body = text()
     branch = body.index('COMPONENT="${1:-}"')
-    assert "exit 0" in body[branch:branch + 3000], (
+    # The branch itself, not a fixed number of characters from its start: the
+    # window was 3000 and adding a guard to the top of the branch pushed the
+    # exit past it, failing a test about control flow for a reason that had
+    # nothing to do with control flow.
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+    assert "exit 0" in section, (
         "the single-component branch does not exit, so it would fall through "
         "into the full deploy -- prompting for a registry and reapplying "
         "every component the caller did not ask for"
     )
+
+
+def test_helm_only_components_are_refused_by_detection():
+    """k8s/<c> holding values rather than manifests must be caught for every
+    such component, not the one somebody happened to hit.
+
+    airflow and trino are both Helm releases. A guard naming airflow left
+    `deploy.sh trino` failing with "apiVersion not set, kind not set" -- a
+    corrupt-manifest error for using the wrong tool.
+    """
+    body = text()
+    branch = body.index('COMPONENT="${1:-}"')
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+
+    helm_only = sorted(
+        d.name for d in (ROOT / "k8s").iterdir()
+        if d.is_dir() and not any(
+            "\nkind:" in f.read_text(encoding="utf-8").replace("\r\n", "\n")
+            or f.read_text(encoding="utf-8").startswith("kind:")
+            for f in d.glob("*.yaml")
+        )
+    )
+    assert helm_only, "expected at least one Helm-values component (airflow, trino)"
+
+    # The check has to derive the answer from the directory, not list names.
+    assert 'grep -q "^kind:"' in section, (
+        f"the component path must detect manifest-less directories; "
+        f"{helm_only} are Helm-only today and a named list goes stale"
+    )
+    for name in helm_only:
+        assert f'"$COMPONENT" = "{name}"' not in section, (
+            f"{name} is special-cased by name -- the next Helm component added "
+            f"will not be covered"
+        )
 
 
 def test_the_component_path_waits_for_the_roll():
@@ -146,6 +185,131 @@ def test_the_component_path_waits_for_the_roll():
         "the path no longer derives which workloads to wait for from the "
         "manifests it applied. A hardcoded name waits for the wrong thing "
         "the first time a component grows a second workload"
+    )
+
+
+def test_the_mirror_schema_dir_survives_the_function_that_builds_it():
+    """CH_INIT_DIR is written in one place and read in another.
+
+    clickhouse_configmaps() rewrites the compose init SQL into a temp dir for
+    the ConfigMap. The full deploy then applies that same rewritten file to the
+    running server, hundreds of lines later, via `< "$CH_INIT_DIR/..."`.
+
+    Declaring it `local` -- the obvious tidy-up when that code moved into a
+    function -- empties it at the read site. The redirect becomes
+    `< /01_mirror_schema.sql`, the step fails into its own `warn`, and the
+    deploy continues with a mirror that has no tables.
+    """
+    body = text()
+    assert "CH_INIT_DIR" in body, "the mirror schema step no longer names a directory"
+
+    # Every line that mentions it, so a local declaration cannot hide in one.
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        assert not (stripped.startswith("local ") and "CH_INIT_DIR" in stripped.upper()), (
+            "CH_INIT_DIR is declared local, so the full deploy's mirror-schema "
+            "step reads an empty path and only warns"
+        )
+
+    # And it must still be read somewhere outside the function that sets it.
+    fn_start = body.index("clickhouse_configmaps() {")
+    fn_end = body.index("\n}", fn_start)
+    assert "CH_INIT_DIR" in body[fn_end:], (
+        "nothing outside clickhouse_configmaps reads CH_INIT_DIR -- if the "
+        "mirror schema step stopped using it, this guard is stale"
+    )
+
+
+def test_no_step_warns_about_failing_and_then_claims_it_worked():
+    """`cmd || warn ...` followed by an unconditional `ok ...` is a lie.
+
+    Two of these shipped. The Airflow step ran `rollout status || warn "took
+    too long"` and then said `ok "Airflow is ready"` on the next line, so a
+    deploy whose API server never scheduled still printed "Airflow is ready".
+    The dashboard push did the same: `|| warn "Push failed"` then
+    `ok "Image pushed: ..."`.
+
+    Both read as success in the scrollback, which is the whole failure mode
+    this script keeps hitting. A step that tolerates failure has to put its
+    `ok` inside the success branch.
+    """
+    lines = text().splitlines()
+    for i, line in enumerate(lines[:-1]):
+        stripped = line.strip()
+        if stripped.startswith("#") or "|| warn" not in stripped:
+            continue
+        nxt = lines[i + 1].strip()
+        assert not nxt.startswith("ok "), (
+            f"line {i + 1} warns on failure, then line {i + 2} claims success "
+            f"regardless:\n    {stripped}\n    {nxt}\n"
+            "Put the ok in an if/then so it only prints when the step worked."
+        )
+
+
+def test_shared_config_is_applied_but_shared_secrets_are_not():
+    """The component path has to refresh shared config and must not touch
+    shared secrets.
+
+    k8s/02-configmaps.yaml holds prometheus-config and etl-env, which several
+    components mount. The full deploy applies it once at the start, so a
+    component redeploy picked up edits to its own manifests and silently
+    ignored edits to these -- `deploy.sh monitoring` against a cluster without
+    it leaves prometheus in ContainerCreating on a missing ConfigMap.
+
+    k8s/01-secrets.yaml is the opposite case: it is a template of
+    placeholders. A cluster running generated secrets would have them
+    overwritten by a redeploy of any component, which is a worse bug than the
+    one being fixed.
+    """
+    body = text()
+    branch = body.index('COMPONENT="${1:-}"')
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+
+    assert "02-configmaps.yaml" in section, (
+        "the component path never applies the shared ConfigMaps, so changes "
+        "to prometheus-config or etl-env need a full deploy and nothing says so"
+    )
+    # Not the bare string: the comment above the apply names the file in
+    # order to say it is excluded. Only a line that runs something counts.
+    applies_secrets = [
+        line for line in section.splitlines()
+        if "01-secrets.yaml" in line and not line.strip().startswith("#")
+    ]
+    assert not applies_secrets, (
+        "the component path applies the secrets template -- redeploying any "
+        f"component would overwrite generated credentials with placeholders: {applies_secrets}"
+    )
+
+
+def test_operator_managed_resources_are_waited_on():
+    """A Kafka CR rolls; it is just not a StatefulSet.
+
+    The wait added after #258 matched `statefulset|deployment`, so k8s/kafka
+    matched nothing and the path printed "Nothing in it rolls, so there is
+    nothing to wait for" -- a sentence asserting the opposite of what Strimzi
+    was about to do. A config change rolls every broker, and the caller was
+    told to carry on. Measured: 2s before, 36s after.
+    """
+    body = text()
+    branch = body.index('COMPONENT="${1:-}"')
+    section = body[branch:body.index("Step 0: Check prerequisites", branch)]
+
+    assert "--for=condition=Ready" in section, (
+        "the component path waits only on rollout status, so a component whose "
+        "pods come from an operator reconciling a custom resource is not "
+        "waited for at all"
+    )
+    assert "strimzi" in section, (
+        "k8s/kafka holds a Kafka CR; nothing else in the component path knows "
+        "how to wait for it"
+    )
+    # The old message was wrong, not merely thin: it asserted inertness.
+    assert "Nothing in it rolls" not in section, (
+        "that message claims the component does not roll. Where the script "
+        "cannot tell, it should say it did not wait -- not that there was "
+        "nothing to wait for"
     )
 
 
@@ -190,7 +354,12 @@ if __name__ == "__main__":
     test_every_rewrite_lives_inside_the_renderer()
     test_both_paths_call_the_renderer()
     test_the_component_path_exits_before_the_full_deploy()
+    test_helm_only_components_are_refused_by_detection()
     test_the_component_path_waits_for_the_roll()
+    test_the_mirror_schema_dir_survives_the_function_that_builds_it()
+    test_no_step_warns_about_failing_and_then_claims_it_worked()
+    test_shared_config_is_applied_but_shared_secrets_are_not()
+    test_operator_managed_resources_are_waited_on()
     test_the_component_path_does_not_hardcode_a_storage_class()
     test_the_ladder_says_how_to_fix_a_stalled_mirror()
     print("single component deploy: all cases pass")

@@ -30,6 +30,54 @@ ok()    { echo -e "${GREEN}[OK]${NC}    $*"; }
 warn()  { echo -e "${YELLOW}[WARN]${NC}  $*"; }
 error() { echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
 
+# ─── Generated resources ──────────────────────────────────────────────────────
+# Resources that are generated at deploy time rather than checked in as
+# manifests. The full deploy creates these inline just before applying the
+# component that mounts them; `deploy.sh <component>` applies the directory and
+# nothing else, so without this it hands the cluster a StatefulSet whose
+# ConfigMaps do not exist and the pod sits in CreateContainerConfigError.
+clickhouse_configmaps() {
+  # Reuse the compose init SQL, rewriting the broker address for in-cluster DNS.
+  #
+  # CH_INIT_DIR is deliberately not local: the full deploy applies this same
+  # rewritten file to the running server further down ("Applying the mirror
+  # schema"). Scoping it to this function empties it there, the redirect
+  # becomes < /01_mirror_schema.sql, and the step fails into its own warn --
+  # so the mirror comes up with no tables and the deploy carries on.
+  CH_INIT_DIR=$(mktemp -d)
+  sed 's|kafka:9092|etl-kafka-kafka-bootstrap.etl.svc.cluster.local:9092|g' \
+    "$REPO_ROOT/docker/clickhouse/initdb/01_mirror_schema.sql" > "$CH_INIT_DIR/01_mirror_schema.sql"
+  kubectl create configmap clickhouse-init -n $NAMESPACE \
+    --from-file="$CH_INIT_DIR" --dry-run=client -o yaml | kubectl apply -f -
+  # Server settings, notably auto_offset_reset=earliest so consumers read topics
+  # from the beginning rather than skipping everything produced before they
+  # attached. Same file compose mounts, so both environments behave identically.
+  kubectl create configmap clickhouse-config -n $NAMESPACE \
+    --from-file="$REPO_ROOT/docker/clickhouse/config.d" --dry-run=client -o yaml | kubectl apply -f -
+  # Lets chuser manage SQL grants, which is how the column grants generated
+  # into 01_mirror_schema.sql reach the mirror (#231 phase 4). An XML-defined
+  # user cannot be given column-level grants, so without this the mirror
+  # cannot withhold a classified column at all.
+  kubectl create configmap clickhouse-users -n $NAMESPACE \
+    --from-file="$REPO_ROOT/docker/clickhouse/users.d" --dry-run=client -o yaml | kubectl apply -f -
+}
+
+grafana_dashboards() {
+  # Provision the same Grafana dashboards compose uses (Data Platform Health
+  # and Governance and Trust).
+  kubectl create configmap grafana-dashboards -n $NAMESPACE \
+    --from-file="$REPO_ROOT/monitoring/grafana/dashboards/data_platform.json" \
+    --from-file="$REPO_ROOT/monitoring/grafana/dashboards/governance.json" \
+    --dry-run=client -o yaml | kubectl apply -f -
+}
+
+component_prereqs() {
+  case "$1" in
+    clickhouse) clickhouse_configmaps ;;
+    monitoring) grafana_dashboards ;;
+  esac
+}
+
 # ─── Rendering the manifests ──────────────────────────────────────────────────
 # The committed manifests are templates, not the thing that gets applied: this
 # rewrites storageClassName, the registry, and the Airflow secret key into a
@@ -92,6 +140,20 @@ if [ -n "$COMPONENT" ]; then
           try one of: $(cd "$REPO_ROOT/k8s" && ls -d */ | tr -d / | tr '
 ' ' ')"
 
+  # Some components are Helm releases, and their directory holds values rather
+  # than manifests. Applying one fails with "apiVersion not set, kind not set",
+  # which reads as a broken manifest rather than the wrong tool for the job.
+  #
+  # Detected rather than listed by name: airflow and trino are both like this
+  # today, and a hardcoded name only ever covers the one somebody hit.
+  if ! grep -q "^kind:" "$REPO_ROOT/k8s/$COMPONENT"/*.yaml 2>/dev/null; then
+    error "k8s/$COMPONENT holds Helm values, not manifests, so it cannot be applied.
+          Re-run the full deploy to pick it up:
+            REGISTRY=\$REGISTRY bash k8s/deploy.sh
+          Or upgrade just that release -- see its 'helm upgrade --install' line
+          in this script."
+  fi
+
   # The class has to match what the cluster already uses, or the apply fails
   # the same way for the same reason. Prefer what is live over re-detecting:
   # the operator may have typed a class the default-detection would not pick.
@@ -117,6 +179,19 @@ if [ -n "$COMPONENT" ]; then
   esac
 
   render_manifests
+  # The shared ConfigMaps every component mounts from. They are committed
+  # manifests, not generated, and the full deploy applies them once at the
+  # start -- so a component redeploy picked up changes to its own files and
+  # silently ignored changes to these. Applying is idempotent.
+  #
+  # 01-secrets.yaml is deliberately NOT applied: it is a template of
+  # placeholders, and a cluster running generated secrets would have them
+  # overwritten by a redeploy of any component.
+  kubectl apply -f "$TMP_K8S/02-configmaps.yaml"
+
+  # Whatever this component mounts but does not carry (see component_prereqs).
+  component_prereqs "$COMPONENT"
+
   info "Applying k8s/$COMPONENT to namespace $NAMESPACE..."
   kubectl apply -f "$TMP_K8S/$COMPONENT/"
 
@@ -140,15 +215,32 @@ if [ -n "$COMPONENT" ]; then
     exit 0
   fi
   workloads=$(printf '%s\n' "$applied" | grep -E '^(statefulset|deployment)' || true)
-  if [ -z "$workloads" ]; then
-    ok "Applied k8s/$COMPONENT. Nothing in it rolls, so there is nothing to wait for."
+  # Custom resources an operator reconciles into pods. `rollout status` does
+  # not understand them and they are not statefulsets, so k8s/kafka matched
+  # nothing and the component path reported "nothing in it rolls" -- which is
+  # not true: Strimzi rolls the whole cluster for a config change, and the
+  # caller was told there was nothing to wait for. Same failure as #258, with
+  # a sentence asserting the opposite.
+  readyables=$(printf '%s\n' "$applied" | grep -E '^kafka\.kafka\.strimzi\.io/' || true)
+
+  if [ -z "$workloads" ] && [ -z "$readyables" ]; then
+    # Say which, rather than implying the component is inert: it may simply
+    # hold kinds this script does not know how to wait on.
+    ok "Applied k8s/$COMPONENT. Nothing in it reports readiness, so nothing was
+          waited for. What it applied:
+$(printf '%s\n' "$applied" | sed 's/^/            /')"
     exit 0
   fi
+
   for workload in $workloads; do
     info "Waiting for $workload to roll..."
     kubectl -n "$NAMESPACE" rollout status "$workload" --timeout="${ROLLOUT_TIMEOUT:-300s}"
   done
-  ok "Applied k8s/$COMPONENT; every workload in it is running the new spec."
+  for cr in $readyables; do
+    info "Waiting for $cr to be ready..."
+    kubectl -n "$NAMESPACE" wait "$cr" --for=condition=Ready --timeout="${ROLLOUT_TIMEOUT:-300s}"
+  done
+  ok "Applied k8s/$COMPONENT; everything in it that reports readiness is ready."
   exit 0
 fi
 
@@ -199,8 +291,13 @@ else
   info "Building Data Dashboard image: $DASHBOARD_IMAGE"
   docker build -t "$DASHBOARD_IMAGE" -f "$REPO_ROOT/ui/Dockerfile" "$REPO_ROOT/ui"
   info "Pushing $DASHBOARD_IMAGE..."
-  docker push "$DASHBOARD_IMAGE" || warn "Push failed for dashboard"
-  ok "Image pushed: $DASHBOARD_IMAGE"
+  if docker push "$DASHBOARD_IMAGE"; then
+    ok "Image pushed: $DASHBOARD_IMAGE"
+  else
+    warn "Push failed for $DASHBOARD_IMAGE. Deploying anyway, but the dashboard
+          pod cannot pull an image that is not in the registry, so it will sit
+          in ImagePullBackOff until the push succeeds."
+  fi
 
   # Reclaim what this build just orphaned.
   #
@@ -399,23 +496,7 @@ kubectl rollout status statefulset/kafka-connect -n $NAMESPACE --timeout=300s
 ok "Kafka Connect is ready"
 
 info "Deploying ClickHouse columnar mirror..."
-# Reuse the compose init SQL, rewriting the broker address for in-cluster DNS
-CH_INIT_DIR=$(mktemp -d)
-sed 's|kafka:9092|etl-kafka-kafka-bootstrap.etl.svc.cluster.local:9092|g' \
-  "$REPO_ROOT/docker/clickhouse/initdb/01_mirror_schema.sql" > "$CH_INIT_DIR/01_mirror_schema.sql"
-kubectl create configmap clickhouse-init -n $NAMESPACE \
-  --from-file="$CH_INIT_DIR" --dry-run=client -o yaml | kubectl apply -f -
-# Server settings, notably auto_offset_reset=earliest so consumers read topics
-# from the beginning rather than skipping everything produced before they
-# attached. Same file compose mounts, so both environments behave identically.
-kubectl create configmap clickhouse-config -n $NAMESPACE \
-  --from-file="$REPO_ROOT/docker/clickhouse/config.d" --dry-run=client -o yaml | kubectl apply -f -
-# Lets chuser manage SQL grants, which is how the column grants generated
-# into 01_mirror_schema.sql reach the mirror (#231 phase 4). An XML-defined
-# user cannot be given column-level grants, so without this the mirror
-# cannot withhold a classified column at all.
-kubectl create configmap clickhouse-users -n $NAMESPACE \
-  --from-file="$REPO_ROOT/docker/clickhouse/users.d" --dry-run=client -o yaml | kubectl apply -f -
+clickhouse_configmaps
 kubectl apply -f "$TMP_K8S/clickhouse/"
 kubectl rollout status statefulset/clickhouse -n $NAMESPACE --timeout=300s
 
@@ -543,12 +624,7 @@ ok "Trino is ready (coordinator + workers; scale with server.workers in k8s/trin
 # ─── Step 8: Monitoring ───────────────────────────────────────────────────────
 echo ""
 info "Deploying Prometheus and Grafana..."
-# Provision the same Grafana dashboards compose uses (Data Platform Health
-# and Governance and Trust).
-kubectl create configmap grafana-dashboards -n $NAMESPACE \
-  --from-file="$REPO_ROOT/monitoring/grafana/dashboards/data_platform.json" \
-  --from-file="$REPO_ROOT/monitoring/grafana/dashboards/governance.json" \
-  --dry-run=client -o yaml | kubectl apply -f -
+grafana_dashboards
 kubectl apply -f "$TMP_K8S/monitoring/"
 kubectl rollout status deployment/prometheus -n $NAMESPACE --timeout=300s
 kubectl rollout status deployment/grafana    -n $NAMESPACE --timeout=300s
@@ -586,8 +662,13 @@ helm upgrade --install airflow apache-airflow/airflow \
   --timeout 10m
 
 info "Waiting for Airflow API Server to be ready (this may take a few minutes)..."
-kubectl rollout status deployment/airflow-api-server -n $NAMESPACE --timeout=600s || warn "Airflow API Server took too long, but may still be starting."
-ok "Airflow is ready"
+if kubectl rollout status deployment/airflow-api-server -n $NAMESPACE --timeout=600s; then
+  ok "Airflow is ready"
+else
+  warn "Airflow API Server is NOT ready. The rest of the deploy continued, but
+        Airflow cannot serve its UI or trigger a DAG until this resolves. Why:
+          kubectl -n $NAMESPACE describe pod -l component=api-server"
+fi
 
 # ─── Step 10: Seed sample data ────────────────────────────────────────────────
 echo ""
