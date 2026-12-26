@@ -704,7 +704,7 @@ Editing a file under `docker/clickhouse/config.d/` and restarting the pod does n
 
 On Kubernetes the file reaches the container through three links, and every one of them has to be updated:
 
-1. **The ConfigMap.** `deploy.sh` builds `clickhouse-config` from the whole directory *at deploy time* (`k8s/deploy.sh:256`). Your checkout is not mounted into the cluster; a `git pull` alone changes nothing the pod can see.
+1. **The ConfigMap.** `deploy.sh` builds `clickhouse-config` from the whole directory *at deploy time* (`k8s/deploy.sh:55`). Your checkout is not mounted into the cluster; a `git pull` alone changes nothing the pod can see.
 2. **The mount.** Each file gets its own `subPath` entry in `k8s/clickhouse/statefulset.yaml`. Mounting the directory whole would replace the image's `docker_related_config.xml`, which sets `listen_host` — without it the server binds loopback only and every probe gets connection refused. So **a new file needs a new mount**, and a mount only exists in the cluster once the manifest has been applied.
 3. **The pod.** `config.d` is read at startup, so the pod must restart.
 
@@ -730,7 +730,7 @@ Do **not** apply the raw manifest by hand:
 kubectl apply -f k8s/clickhouse/statefulset.yaml   # will be rejected
 ```
 
-The file carries `storageClassName: standard` and `deploy.sh` rewrites that to your actual StorageClass (`k8s/deploy.sh:128`). Since `volumeClaimTemplates` is immutable, the apply fails with a `Forbidden: updates to statefulset spec for fields other than...` error that names the storage class rather than whatever you were trying to change. To skip a full deploy, redeploy the one component — it renders the manifests the same way and picks up the StorageClass already in the cluster:
+The file carries `storageClassName: standard` and `deploy.sh` rewrites that to your actual StorageClass (`k8s/deploy.sh:103`). Since `volumeClaimTemplates` is immutable, the apply fails with a `Forbidden: updates to statefulset spec for fields other than...` error that names the storage class rather than whatever you were trying to change. To skip a full deploy, redeploy the one component — it renders the manifests the same way and picks up the StorageClass already in the cluster:
 
 ```bash
 bash k8s/deploy.sh clickhouse
@@ -872,7 +872,7 @@ Forbidden: updates to statefulset spec for fields other than 'replicas',
 The error names `volumeClaimTemplates`, which is probably not what you were
 editing. Every committed manifest carries `storageClassName: standard`, and
 `deploy.sh` rewrites that into a temp copy before applying
-(`k8s/deploy.sh:128`). So on a cluster that `deploy.sh` built, the committed
+(`k8s/deploy.sh:103`). So on a cluster that `deploy.sh` built, the committed
 file never matches the live object, `volumeClaimTemplates` is immutable, and
 the apply is rejected over the one field you did not touch.
 
