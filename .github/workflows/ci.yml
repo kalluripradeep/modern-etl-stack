@@ -217,6 +217,13 @@ jobs:
         # still booted a stock 3.3.0 image. pip-audit passes either way.
         run: python scripts/ci/test_airflow_version_consistency.py
 
+      - name: Doc line references
+        # DEPLOY_GUIDE.md cites exact lines of deploy.sh. Nothing kept those
+        # numbers honest: extracting two blocks into functions shifted the
+        # file and all three landed on unrelated comment lines, still
+        # resolving, just pointing at the wrong thing.
+        run: python scripts/ci/test_doc_line_references.py
+
   type-check:
     runs-on: ubuntu-latest
     steps:
